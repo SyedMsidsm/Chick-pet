@@ -41,6 +41,118 @@ class Food:
                 self.vy, self.landed = 0.0, True
 
 
+CROW_HITS = 3
+CROW_GAP = (300, 1200)      # seconds of you being around between visits (5 to 20 minutes)
+CROW_GRIP = 29              # sprite pixels from the crow's talons down to the carried chick's feet
+
+
+class Crow:
+    """Swoops in, circles, dives, grabs the chick and flies off, unless hit three times.
+
+    (x, y) is the point at its talons.
+    """
+
+    def __init__(self, world, chick, rng):
+        s = chick.s
+        area = world.floor_at(chick.x, chick.y)
+        side = rng.choice((-1, 1))
+        self.x = area[0] - 30 * s if side < 0 else area[2] + 30 * s
+        self.y = area[1] + 70 * s
+        self.vx = self.vy = 0.0
+        self.dir = -side
+        self.state, self.t = "arrive", 0.0
+        self.resume = "arrive"              # what to carry on with after being hit
+        self.hits, self.clock, self.hit_at = 0, 0.0, -9.0
+        self.grabbed_at = None              # where the chick was when it was snatched
+
+    @property
+    def carrying(self):
+        return self.state == "carry" or (self.state == "hit" and self.resume == "carry")
+
+    def hit(self, world, chick):
+        """You clicked it. True if the blow landed."""
+        if self.state in ("flee", "gone") or self.clock - self.hit_at < 0.3:
+            return False
+        self.hit_at = self.clock
+        self.hits += 1
+        chick.events.append("caw")
+        away = -self.dir
+        if self.hits >= CROW_HITS:
+            if self.carrying:
+                chick.dropped()
+            self.state, self.t = "flee", 0.0
+            self.vx, self.vy = away * 260.0 * chick.s, -230.0 * chick.s
+        else:
+            if self.state != "hit":
+                self.resume = "dive" if self.state == "arrive" else self.state
+            self.state, self.t = "hit", 0.0
+            self.vx, self.vy = away * 90.0 * chick.s, -45.0 * chick.s
+        return True
+
+    def _go(self, tx, ty, speed, dt):
+        """Steer toward a point, easing in, never faster than `speed`."""
+        want_x, want_y = (tx - self.x) * 2.5, (ty - self.y) * 2.5
+        size = math.hypot(want_x, want_y)
+        if size > speed:
+            want_x, want_y = want_x * speed / size, want_y * speed / size
+        ease = min(1.0, 4 * dt)
+        self.vx += (want_x - self.vx) * ease
+        self.vy += (want_y - self.vy) * ease
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        if abs(self.vx) > 8:
+            self.dir = 1 if self.vx > 0 else -1
+
+    def update(self, dt, world, chick):
+        s = chick.s
+        self.t += dt
+        self.clock += dt
+        area = world.floor_at(chick.x, chick.y)
+        if self.state == "arrive":          # circle above him: your warning
+            sway = math.sin(self.t * 2.6)
+            self._go(chick.x + sway * 60 * s, max(chick.y - 95 * s, area[1] + 30 * s), 190 * s, dt)
+            if self.t > 3.5:
+                self.state, self.t = "dive", 0.0
+        elif self.state == "dive":
+            tx, ty = chick.x, chick.y - CROW_GRIP * s
+            self._go(tx, ty, (70 + min(self.t, 2.0) * 45) * s, dt)
+            if chick.state != "held" and math.hypot(tx - self.x, ty - self.y) < 7 * s:
+                self.state, self.t = "carry", 0.0
+                self.grabbed_at = (chick.x, chick.y)
+                self.exit_dir = 1 if self.x < (area[0] + area[2]) / 2 else -1
+                chick.snatched()
+                chick.events.append("caw")
+        elif self.state == "carry":         # heavy load: climbs slowly toward the top
+            self._go(self.x + self.exit_dir * 60 * s, area[1] - 90 * s, 52 * s, dt)
+            self.x = max(area[0] + 25 * s, min(area[2] - 25 * s, self.x))
+            if self.y < area[1] - 25 * s:
+                self.state = "gone"
+        elif self.state == "hit":           # reels back, then comes again
+            slow = math.exp(-3.5 * dt)
+            self.vx, self.vy = self.vx * slow, self.vy * slow
+            self.x = max(area[0] + 25 * s, min(area[2] - 25 * s, self.x + self.vx * dt))
+            self.y = max(area[1] + 5 * s, min(area[3] - CROW_GRIP * s, self.y + self.vy * dt))
+            if self.t > 0.75:
+                self.state, self.t = self.resume, 0.0
+        elif self.state == "flee":
+            self.x += self.vx * dt
+            self.y += self.vy * dt
+            if abs(self.vx) > 8:
+                self.dir = 1 if self.vx > 0 else -1
+            if self.y < area[1] - 60 * s or not area[0] - 60 * s < self.x < area[2] + 60 * s:
+                self.state = "gone"
+        if self.carrying:
+            chick.x, chick.y = self.x, self.y + CROW_GRIP * s
+            chick.dir = self.dir
+
+    def frame(self):
+        """(animation name, frame index) for drawing."""
+        if self.state == "hit" or (self.state == "flee" and self.t < 0.6):
+            return "crow_hit", int(self.clock * 8) % 2
+        rate = 14 if self.carrying or self.state == "flee" else 9
+        return "crow", int(self.clock * rate) % 4
+
+
 def drop_food(world, scale, rng, kind=None):
     """Let a treat fall from a random spot along the top of a random screen."""
     if sum(f.bites > 0 for f in world.foods) >= 3:
@@ -166,6 +278,11 @@ class Chick:
         self.events = []                # things the screen should react to, e.g. "peep"
         self.said_at, self.said = -99.0, ""
         self.peep_at = 0.0
+        self.crows = False              # the app switches visits on
+        self.crow = None
+        self.crow_wait = self.rng.uniform(240, 900)
+        self.after_crow = "roam"
+        self.grabbed_at = None          # where he was when the crow snatched him
         self.hop = 0.0                  # drawing offset: wingbeats and scurrying hops
         self.stride = self.flap = 0.0   # leg and wing animation positions
         self.landed = self.turned = 0.0  # short squash timers
@@ -231,6 +348,8 @@ class Chick:
     # ------------------------------------------------------------ requests
     def request(self, action, world):
         """Start an action, going through any in-between poses it needs."""
+        if self.crow or self.state == "taken":
+            return
         if self.state in ("follow", "fetch", "eat"):
             if self.follow:
                 return
@@ -349,6 +468,8 @@ class Chick:
     # ------------------------------------------------------------ input
     def tapped(self, taps, world):
         """One tap: sit and stay. Two: roam freely. Three: follow the mouse."""
+        if self.crow or self.state == "taken":
+            return                      # no time for tricks
         mode = {1: "sit", 2: "roam", 3: "follow"}[taps]
         if self.fetching:               # he's busy with food; do it afterwards
             self.resume = mode
@@ -356,6 +477,9 @@ class Chick:
         self.set_mode(mode, world)
 
     def set_mode(self, mode, world):
+        if self.crow or self.state == "taken":
+            self.after_crow = mode      # if he survives, that's what he does next
+            return
         self.stay = mode == "sit"
         self.set_follow(mode == "follow")
         if mode == "follow":
@@ -378,7 +502,7 @@ class Chick:
 
     def stroke(self):
         """His head is being rubbed: hold still, look happy, show hearts."""
-        if self.state in ("held", "air"):
+        if self.crow or self.state in ("held", "air", "taken"):
             return
         self.petting = 1.1
         self.say("love", 1.4)
@@ -392,15 +516,21 @@ class Chick:
             self.vx = self.vy = 0.0
 
     def grab(self):
+        if self.state in ("carried", "taken"):
+            return
         self.queue = []
         self.ledge = None
         self._enter("held")
         self.say("surprise", 0.8)
 
     def drag_to(self, x, y):
+        if self.state in ("carried", "taken"):
+            return
         self.x, self.y = x, y
 
     def release(self, vx, vy):
+        if self.state in ("carried", "taken"):
+            return
         cap = 600 * self.s
         self.vx = max(-cap, min(cap, vx))
         self.vy = max(-cap, min(cap, vy))
@@ -430,6 +560,10 @@ class Chick:
             f.update(dt, self.s)
         world.foods[:] = [f for f in world.foods if f.bites > 0 and f.age < 150]
         self.moving = max(0.0, self.moving - dt)
+        if self.state == "taken":
+            return
+        if self._crow_update(dt, world):
+            return
         self.landed = max(0.0, self.landed - dt)
         self.turned = max(0.0, self.turned - dt)
         self.hop = 0.0
@@ -553,6 +687,98 @@ class Chick:
             return
         if self.t >= self.dur:
             self.chase_cooldown = 30
+
+    # ------------------------------------------------------------ crow
+    def call_crow(self, world):
+        """A crow arrives now. He drops everything and cowers."""
+        if self.crow or self.state in ("taken", "held"):
+            return
+        if self.fetching:
+            self.after_crow = self.resume
+        else:
+            self.after_crow = "follow" if self.follow else ("sit" if self.stay else "roam")
+        self.follow = self.stay = self.fetching = self.touched = False
+        self.queue, self.petting = [], 0.0
+        self.crow = Crow(world, self, self.rng)
+        if self.state not in ("air", "crouch"):
+            self.state, self.t = "scared", 0.0
+        self.events.append("caw")
+        self.say("surprise", 2.0)
+
+    def cancel_crow(self, world):
+        """Visit called off (something covered the screen). He's safe."""
+        if not self.crow or self.state == "taken":
+            return
+        if self.crow.carrying:
+            self.dropped()
+        self._crow_over(world)
+
+    def snatched(self):
+        self.grabbed_at = (self.x, self.y)
+        self.state, self.t = "carried", 0.0
+        self.ledge, self.queue = None, []
+        self.say("surprise", 2.0)
+
+    def dropped(self):
+        self.state, self.t = "air", 0.0
+        self.vx = self.vy = 0.0
+        self.ledge, self.ignore, self.queue = None, None, []
+
+    def rescue(self):
+        """Called back after being taken (or on a fresh start): the crow is forgotten."""
+        self.crow = None
+        self.crow_wait = self.rng.uniform(*CROW_GAP)
+        self.follow = self.stay = self.fetching = False
+        self.energy, self.queue = 1.0, []
+        self.state, self.t = "air", 0.0
+
+    def _crow_over(self, world):
+        self.crow = None
+        self.crow_wait = self.rng.uniform(*CROW_GAP)
+        if self.state == "scared":
+            self.state, self.t = "idle", 0.0
+        self.set_mode(self.after_crow, world)
+        self.say("heart", 2.0)
+
+    def _crow_update(self, dt, world):
+        """True while a crow is deciding what happens to him."""
+        if self.crow is None:
+            if (self.crows and not self.calm and self.state != "held"
+                    and world.user_idle < 45):      # only when you're there to defend him
+                self.crow_wait -= dt
+                if self.crow_wait <= 0:
+                    self.call_crow(world)
+                    return self.crow is not None
+            return False
+        self.t += dt
+        world.foods.clear()
+        self.hop = 0.0
+        crow = self.crow
+        crow.update(dt, world, self)
+        if crow.state == "gone":
+            if crow.carrying or self.state == "carried":
+                self.state, self.crow = "taken", None
+                self.events.append("taken")
+            else:
+                self._crow_over(world)
+            return True
+        if self.state in ("carried", "held"):
+            return True
+        if self.state == "air":
+            self._fly(dt, world)
+            return True
+        if self.state != "scared":          # landed, or was just put down
+            self.state, self.t, self.queue = "scared", 0.0, []
+        if not self._supported(world):
+            self.ledge, self.state = None, "air"
+            self.vx = self.vy = 0.0
+            return True
+        if abs(crow.x - self.x) > 6 * self.s:
+            self.dir = 1 if crow.x > self.x else -1
+        self.hop = -abs(math.sin(self.t * 23)) * 0.8 * self.s      # trembling
+        if self.emote_t <= 0 and int(self.t * 2) % 3 == 0:
+            self.say("surprise", 0.6)
+        return True
 
     # ------------------------------------------------------------ food
     def _nearest_food(self, world):
@@ -795,6 +1021,10 @@ class Chick:
     def pose(self):
         """(animation name, frame index, squash width 0..1)."""
         s, t = self.state, self.t
+        if s == "carried":
+            return "jump", (1, 2, 5, 4)[int(self.clock * 14 + t * 14) % 4], 1.0
+        if s in ("scared", "taken"):
+            return "idle", 0, 0.9 if int(t * 16) % 2 else 1.0
         if s == "beg":
             return "peep", int(t * FPS["peep"]) % 4, 1.0
         if s == "eat":

@@ -11,6 +11,8 @@
   Drag and let go  pick it up and toss it
   Right-click      menu (actions, chase on/off, calm mode, hide, quit)
   Ctrl+Shift+CapsLock   send it away / call it back (works from any app)
+  The crow         now and then one comes for him. Click it 3 times to drive it off.
+                   If it gets away with him, only Ctrl+Shift+CapsLock brings him home.
 
 Needs Python 3 + Pillow. Double-click "start_chick.pyw" to run without a console.
 """
@@ -103,6 +105,8 @@ MOUSE_BUTTONS = (0x01, 0x02, 0x04, 0x05, 0x06)
 MODIFIER_KEYS = {0x11, 0x12, 0xA2, 0xA3, 0xA4, 0xA5}
 OTHER_KEYS = [vk for vk in range(1, 255) if vk not in MODIFIER_KEYS]
 WS_EX_TRANSPARENT, WS_EX_LAYERED = 0x20, 0x80000
+CROW_FEET = 32                  # sprite row of the crow's talons inside its frame
+HEART_SECONDS = 7.0
 FOOD_W, FOOD_H = 17, 9          # treat picture size, in sprite pixels
 FOOD_LEAD = 3                   # sprite pixels of the picture left of the beak tip
 
@@ -357,6 +361,54 @@ def speech_image(full, shown, scale, tail_x, font):
     return im
 
 
+HEART = ["..####...####..", ".######.######.", "###############", "###############",
+         "###############", ".#############.", "..###########..", "...#########...",
+         "....#######....", ".....#####.....", "......###......", ".......#......."]
+CRACK = [7, 7, 6, 7, 8, 7, 6, 7, 8, 7, 7, 7]
+HEART_W, HEART_H = 44, 34
+
+
+def broken_heart_image(age):
+    """The heart beats, cracks down the middle, then the halves fall apart with tears."""
+    im = Image.new("RGBA", (HEART_W, HEART_H), (0, 0, 0, 0))
+    apart = max(0.0, age - 1.6)
+    slide, drop = min(7.0, apart * 9), min(11.0, apart * apart * 7)
+    beat = -1 if age < 1.0 and int(age * 6) % 2 else 0
+    cracked = 0 if age < 1.0 else min(len(HEART), int((age - 1.0) * 24))
+    dots = {}
+    for y, row in enumerate(HEART):
+        for x, ch in enumerate(row):
+            if ch != "#":
+                continue
+            left = x < CRACK[y]
+            if x == CRACK[y] and y < cracked:
+                if apart:
+                    continue
+                dots[(14 + x, 5 + y + beat)] = (70, 12, 28, 255)
+                continue
+            lean = slide + (slide * 0.45) * (1 - y / len(HEART))        # tops tip outward
+            px = 14 + x + round(-lean if left else lean)
+            py = 5 + y + beat + round(drop * (1.0 if left else 0.85))
+            shine = (x, y) in ((3, 2), (2, 3), (3, 3))
+            dots[(px, py)] = (255, 190, 205, 255) if shine else (232, 62, 92, 255)
+    inside = lambda q: 0 <= q[0] < HEART_W and 0 <= q[1] < HEART_H
+    for (x, y) in dots:
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            q = (x + dx, y + dy)
+            if q not in dots and inside(q):
+                im.putpixel(q, (88, 18, 40, 255))
+    for q, colour in dots.items():
+        if inside(q):
+            im.putpixel(q, colour)
+    if apart > 0.3:
+        for n, x in enumerate((19, 24, 22)):
+            y = int(14 + ((apart * 17 + n * 7) % 18))
+            for q in ((x, y), (x, y + 1), (x - 1, y + 1)):
+                if inside(q) and q not in dots:
+                    im.putpixel(q, (96, 170, 255, 255))
+    return im
+
+
 def overlay_style(hwnd, click_through):
     """No taskbar button, never takes focus, always on top."""
     style = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
@@ -428,6 +480,13 @@ class PetApp:
             self.peeps = chick_sounds.ensure_sounds(os.path.join(HERE, "output", "sounds"))
         except OSError:
             self.peeps = []
+        self.crow_view = None           # [window, label, hwnd, picture key]
+        self.crow_cache = {}
+        self.heart = None               # [started, (x, y), window, label, hwnd, picture]
+        try:
+            self.effects = chick_sounds.ensure_effects(os.path.join(HERE, "output", "sounds"))
+        except OSError:
+            self.effects = {}
         self.food_views = {}            # id(food) -> (window, label, hwnd, picture key)
         self.food_cache = {}
         self.hidden_until = 0.0
@@ -435,6 +494,8 @@ class PetApp:
         self.dismissed = False          # sent away with the hotkey
         self.called = False             # called by hotkey: show even over fullscreen
         self.hotkey = Hotkey()
+        # Without the shortcut there would be no way to get him back, so no crows then.
+        self.chick.crows = self.hotkey.ok
         self.visible = True
         self.last = time.perf_counter()
         self.next_scan = self.next_raise = 0.0
@@ -443,6 +504,7 @@ class PetApp:
         self.follow_var = tk.BooleanVar(value=False)
         self.asks_var = tk.BooleanVar(value=True)
         self.sound_var = tk.BooleanVar(value=True)
+        self.crow_var = tk.BooleanVar(value=True)
         self.autostart_var = tk.BooleanVar(value=autostart_enabled())
         self.chase_var = tk.BooleanVar(value=False)
         self.calm_var = tk.BooleanVar(value=False)
@@ -488,7 +550,11 @@ class PetApp:
         m.add_command(label="Give him food  (Ctrl+Alt)", command=self.give_food)
         m.add_checkbutton(label="He asks for food", variable=self.asks_var,
                           command=lambda: setattr(self.chick, "asks_food", self.asks_var.get()))
-        m.add_checkbutton(label="Chirp sounds", variable=self.sound_var)
+        m.add_checkbutton(label="Sounds", variable=self.sound_var)
+        ready = "normal" if self.hotkey.ok else "disabled"
+        m.add_checkbutton(label="Crow visits", variable=self.crow_var, state=ready,
+                          command=lambda: setattr(self.chick, "crows", self.crow_var.get()))
+        m.add_command(label="Call a crow now", state=ready, command=self.call_crow)
         m.add_checkbutton(label="Start with Windows", variable=self.autostart_var,
                           command=self.toggle_autostart)
         m.add_command(label="Hide for 15 minutes", command=lambda: self.hide_for(900))
@@ -523,9 +589,17 @@ class PetApp:
         self.chick.request(action, self.world)
 
     def hide_for(self, seconds):
+        if self.chick.crow:
+            return
         self.hidden_until = time.time() + seconds
 
+    def call_crow(self):
+        if self.visible:
+            self.chick.call_crow(self.world)
+
     def send_away(self):
+        if self.chick.crow:
+            return                      # no sneaking out from under the crow
         self.dismissed, self.called = True, False
         self.press, self.dragging = None, False
         self.chick.touched = False
@@ -535,6 +609,9 @@ class PetApp:
     def call_back(self):
         """Appear beside the mouse cursor and drop down from there."""
         self.dismissed, self.called, self.hidden_until = False, True, 0.0
+        if self.chick.state == "taken":
+            self.chick.rescue()
+            self.close_heart()
         x, y = cursor_pos()
         left, top, right, _ = self.world.floor_at(x, y)
         gap = 45 * self.scale
@@ -685,6 +762,8 @@ class PetApp:
             self.called = False
         show = (not self.dismissed and time.time() >= self.hidden_until
                 and (not covered or self.called))
+        if not show and self.chick.crow:
+            self.chick.cancel_crow(self.world)      # you couldn't defend him
         if show != self.visible:
             self.visible = show
             if show:
@@ -692,7 +771,8 @@ class PetApp:
                 self.next_raise = 0.0
             else:
                 self.root.withdraw()
-                for view in list(self.food_views.values()) + ([self.speech_view] if self.speech_view else []):
+                for view in list(self.food_views.values()) + \
+                        [v for v in (self.speech_view, self.crow_view) if v]:
                     view[0].withdraw()
 
     def poll_combo(self, now):
@@ -765,6 +845,122 @@ class PetApp:
         if self.sound_var.get() and self.peeps:
             chick_sounds.play(random.choice(self.peeps))
 
+    # ---------------------------------------------------------- crow
+    def make_overlay(self, click_through):
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.config(bg=KEY)
+        win.attributes("-transparentcolor", KEY)
+        win.attributes("-topmost", True)
+        label = tk.Label(win, bd=0, bg=KEY, highlightthickness=0)
+        label.pack()
+        win.update_idletasks()
+        hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+        overlay_style(hwnd, click_through)
+        return win, label, hwnd
+
+    def photo(self, img, scale):
+        flat = Image.new("RGB", img.size, KEY_RGB)
+        flat.paste(img, (0, 0), img.getchannel("A").point(lambda v: 255 if v >= 128 else 0))
+        return ImageTk.PhotoImage(
+            flat.resize((img.width * scale, img.height * scale), Image.NEAREST), master=self.root)
+
+    def hit_crow(self, _event=None):
+        if self.chick.crow:
+            self.chick.crow.hit(self.world, self.chick)
+
+    def sync_crow(self):
+        """The crow's own window. Clicking the bird itself is a hit."""
+        crow = self.chick.crow if self.visible else None
+        if not crow:
+            if self.crow_view and self.crow_view[0].state() != "withdrawn":
+                self.crow_view[0].withdraw()
+            return
+        if self.crow_view is None:
+            win, label, hwnd = self.make_overlay(click_through=False)
+            label.config(cursor="crosshair")
+            for button in ("<ButtonPress-1>", "<ButtonPress-2>", "<ButtonPress-3>"):
+                label.bind(button, self.hit_crow)
+            self.crow_view = [win, label, hwnd, None]
+        win, label, hwnd, shown = self.crow_view
+        big = self.scale + 1            # bigger than him, and easier to hit
+        anim, index = crow.frame()
+        key = (anim, index, crow.dir, crow.hits)
+        if key != shown:
+            if key not in self.crow_cache:
+                img = self.frames[anim][index]
+                if crow.dir < 0:
+                    img = img.transpose(Image.FLIP_LEFT_RIGHT)
+                img = img.copy()
+                d = ImageDraw.Draw(img)
+                for n in range(3):      # hits still needed
+                    x = 13 + n * 5
+                    fill = (235, 60, 70, 255) if n < 3 - crow.hits else (150, 150, 160, 255)
+                    d.rectangle([x, 0, x + 3, 3], fill=(40, 20, 30, 255))
+                    d.rectangle([x + 1, 1, x + 2, 2], fill=fill)
+                self.crow_cache[key] = self.photo(img, big)
+            label.config(image=self.crow_cache[key])
+            self.crow_view[3] = key
+        w, h = self.fw * big, self.fh * big
+        win.geometry(f"{w}x{h}+{round(crow.x - w / 2)}+{round(crow.y - CROW_FEET * big)}")
+        if win.state() == "withdrawn":
+            win.deiconify()
+            user32.SetWindowPos(hwnd, HWND(-1), 0, 0, 0, 0, 0x13)
+        win.update_idletasks()
+
+    def taken_away(self):
+        """The crow got him: he's gone until the shortcut calls him home."""
+        self.dismissed, self.called = True, False
+        self.press, self.dragging = None, False
+        self.chick.touched = False
+        self.taps.count = 0
+        self.close_heart()
+        win, label, hwnd = self.make_overlay(click_through=True)
+        spot = self.chick.grabbed_at or (self.chick.x, self.chick.y)
+        self.heart = [time.perf_counter(), spot, win, label, hwnd, None]
+        self.effect("sad")
+        self.scan()
+
+    def close_heart(self):
+        if self.heart:
+            self.heart[2].destroy()
+            self.heart = None
+
+    def sync_heart(self, now):
+        if not self.heart:
+            return
+        started, (x, y), win, label, hwnd, _ = self.heart
+        age = now - started
+        if age > HEART_SECONDS:
+            return self.close_heart()
+        big = self.scale + 1
+        art = broken_heart_image(age)
+        art = art.resize((art.width * big, art.height * big), Image.NEAREST)
+        note = "Press Ctrl+Shift+CapsLock to bring me back"
+        bubble = speech_image(note, len(note), self.scale, 10 ** 6, self.font)
+        bubble = speech_image(note, len(note), self.scale, bubble.width / 2, self.font)
+        w = max(art.width, bubble.width)
+        canvas = Image.new("RGB", (w, bubble.height + art.height), KEY_RGB)
+        if age > 2.0:
+            canvas.paste(bubble, ((w - bubble.width) // 2, 0))
+        canvas.paste(art, ((w - art.width) // 2, bubble.height), art.getchannel("A"))
+        picture = ImageTk.PhotoImage(canvas, master=self.root)
+        label.config(image=picture)
+        self.heart[5] = picture
+        area = self.world.floor_at(x, y)
+        left = min(max(x - w / 2, area[0] + 4), area[2] - w - 4)
+        top = min(max(y - canvas.height, area[1] + 4), area[3] - canvas.height)
+        win.geometry(f"{w}x{canvas.height}+{round(left)}+{round(top)}")
+        if win.state() == "withdrawn":
+            win.deiconify()
+            user32.SetWindowPos(hwnd, HWND(-1), 0, 0, 0, 0, 0x13)
+        win.update_idletasks()
+
+    def effect(self, name):
+        if self.sound_var.get() and name in self.effects:
+            chick_sounds.play(self.effects[name])
+
     def give_food(self):
         if self.visible:
             drop_food(self.world, self.scale, random)
@@ -822,7 +1018,8 @@ class PetApp:
                 self.give_food()
             if self.hotkey.pressed.is_set():
                 self.hotkey.pressed.clear()
-                self.send_away() if self.visible else self.call_back()
+                if not self.chick.crow:         # while a crow is here, only hits help
+                    self.send_away() if self.visible else self.call_back()
             taps = self.taps.take(now, button_down=bool(self.press))
             if taps:
                 self.chick.touched = False
@@ -839,21 +1036,27 @@ class PetApp:
                 for event in self.chick.events:
                     if event == "peep":
                         self.peep()
+                    elif event == "caw":
+                        self.effect("caw")
+                    elif event == "taken":
+                        self.taken_away()
                 self.chick.events.clear()
                 self.sync_foods()
                 self.sync_speech()
+                self.sync_crow()
                 if self.follow_var.get() != self.chick.follow:
                     self.follow_var.set(self.chick.follow)
                 self.draw()
                 if now >= self.next_raise and not self.menu_open:      # stay above newly opened topmost windows
                     self.next_raise = now + 1.0
                     # HWND_TOPMOST, with NOSIZE | NOMOVE | NOACTIVATE
-                    extra = [self.speech_view[2]] if self.speech_view else []
+                    extra = [v[2] for v in (self.speech_view, self.crow_view) if v]
                     for h in [self.hwnd] + [v[2] for v in self.food_views.values()] + extra:
                         user32.SetWindowPos(h, HWND(-1), 0, 0, 0, 0, 0x13)
+            self.sync_heart(now)
         finally:
             if self.root.winfo_exists():
-                delay = 8 if self.chick.follow else TICK_MS
+                delay = 8 if self.chick.follow or self.chick.crow else TICK_MS
                 self.root.after(delay if self.visible else 60, self.tick)
 
     def run(self):

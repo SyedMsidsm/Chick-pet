@@ -4,6 +4,7 @@ ensure_sounds(folder) writes a few short .wav files the first time; play(path) p
 """
 import math
 import os
+import random
 import struct
 import wave
 
@@ -37,6 +38,43 @@ CALLS = {
     "peep2": [(2900, 3600, 0.07), 0.04, (2700, 3500, 0.07), 0.04, (3000, 3900, 0.09)],
     "peep3": [(2300, 3700, 0.16), 0.06, (3300, 2800, 0.08)],
 }
+
+
+def _caw(seconds, volume):
+    """A harsh, rattly crow call: a falling sawtooth chopped by a fast flutter."""
+    n = int(RATE * seconds)
+    rng = random.Random(7)
+    phase, out = 0.0, []
+    for i in range(n):
+        t = i / n
+        phase = (phase + (640 - 190 * t) / RATE) % 1.0
+        rasp = 0.65 + 0.35 * math.sin(2 * math.pi * 72 * i / RATE)
+        env = min(1.0, i / (RATE * 0.015)) * (1 if t < 0.7 else (1 - t) / 0.3)
+        tone = 0.7 * (2 * phase - 1) + 0.3 * (rng.random() * 2 - 1)
+        out.append(volume * env * rasp * tone)
+    return out
+
+
+def _note(freq, seconds, volume):
+    n = int(RATE * seconds)
+    return [volume * min(1.0, i / (RATE * 0.02)) * (1 - i / n) ** 0.8 *
+            math.sin(2 * math.pi * freq * i / RATE * (1 + 0.004 * math.sin(i / 700)))
+            for i in range(n)]
+
+
+def ensure_effects(folder):
+    """The crow's caw and the sad little tune for when he's taken, as {name: path}."""
+    os.makedirs(folder, exist_ok=True)
+    makers = {
+        "caw": lambda: _caw(0.22, VOLUME * 0.8) + _gap(0.08) + _caw(0.28, VOLUME * 0.8),
+        "sad": lambda: _note(784, 0.28, VOLUME) + _note(622, 0.3, VOLUME) + _note(466, 0.65, VOLUME),
+    }
+    paths = {}
+    for name, make in makers.items():
+        paths[name] = os.path.join(folder, name + ".wav")
+        if not os.path.exists(paths[name]):
+            _write(paths[name], make() + _gap(0.05))
+    return paths
 
 
 def _write(path, samples):
