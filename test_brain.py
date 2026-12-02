@@ -2,7 +2,7 @@
 import random
 from collections import Counter
 
-from brain import EAT_REACH, Chick, Ledge, Rub, Taps, World, drop_food
+from brain import CROW_GRIP, CROW_HITS, EAT_REACH, Chick, Ledge, Rub, Taps, World, drop_food
 
 FLOOR = [(0, 0, 1920, 1040)]
 DT = 1 / 60
@@ -466,6 +466,154 @@ def test_asking_is_long_and_has_words_and_peeps():
         assert all(2.3 < g < 2.6 for g in gaps), gaps
         assert end - words[-1][1] >= 1.8, "last words get shown in full"
         assert all(a[0] != b[0] for a, b in zip(words, words[1:])), "no repeats in a row"
+
+
+def attack(c, w, seconds=30, hit_when=(), seen=None):
+    """Run a crow visit, hitting it whenever it is in one of the `hit_when` states."""
+    for _ in range(int(seconds / DT)):
+        c.update(DT, w)
+        c.pose()
+        if seen is not None:
+            seen[c.state] += 1
+            if c.crow:
+                seen["crow:" + c.crow.state] += 1
+        if c.crow and c.crow.state in hit_when:
+            c.crow.hit(w, c)
+        if c.crow is None:
+            break
+
+
+def test_crow_takes_him_if_ignored():
+    for start in ("idle", "walk", "sit", "sleep", "follow", "ledge", "air", "eating"):
+        c, w = fresh(ledges=[Ledge(1, 300, 900, 700)])
+        w.cursor = (1500, 400)
+        c.state, c.x, c.y, c.queue, c.dur, c.t = "idle", 600, 1040, [], 99, 0
+        if start == "follow":
+            c.set_mode("follow", w); run(c, w, 1)
+        elif start == "ledge":
+            c.ledge, c.y = 1, 700
+        elif start == "air":
+            c.state, c.y = "air", 300
+        elif start == "eating":
+            feed(c, w, 700); run(c, w, 2)
+        else:
+            c.state = start
+        c.call_crow(w)
+        crow, seen = c.crow, Counter()
+        attack(c, w, 40, seen=seen)
+        assert c.state == "taken" and c.crow is None, (start, c.state, seen)
+        assert seen["crow:arrive"] and seen["crow:dive"] and seen["carried"] and c.events.count("taken") == 1
+        assert crow.grabbed_at and 6 < seen["crow:arrive"] * DT + seen["crow:dive"] * DT + seen["carried"] * DT < 30
+
+
+def test_taken_chick_only_returns_when_rescued():
+    c, w = fresh()
+    c.crows = True
+    c.call_crow(w)
+    attack(c, w, 40)
+    assert c.state == "taken"
+    w.cursor = (500, 500)
+    drop_food(w, 3, random.Random(1))
+    for _ in range(60 * 120):
+        c.update(DT, w)
+        c.tapped(2, w); c.stroke(); c.request("walk", w); c.grab(); c.drag_to(5, 5); c.release(1, 1)
+        c.call_crow(w)
+        assert c.state == "taken" and c.crow is None
+    c.rescue()
+    w.foods.clear()
+    run(c, w, 5)
+    assert c.state != "taken" and c.y == 1040 and c.crow_wait >= 290
+
+
+def test_three_hits_drive_it_off():
+    for when in (("arrive",), ("dive",), ("carry",)):
+        for mode in ("roam", "sit", "follow"):
+            c, w = fresh()
+            c.state, c.x, c.queue, c.dur, c.t = "idle", 900, [], 99, 0
+            c.set_mode(mode, w)
+            run(c, w, 2)
+            c.call_crow(w)
+            crow = c.crow
+            hits_seen = []
+            for _ in range(60 * 40):
+                c.update(DT, w)
+                if c.crow and (c.crow.state in when or (c.crow.hits and c.crow.state not in ("flee", "hit"))):
+                    if c.crow.hit(w, c):
+                        hits_seen.append(c.crow.hits)
+                        if c.crow.hits < CROW_HITS:
+                            assert c.crow.state == "hit"
+                if c.crow is None:
+                    break
+            assert hits_seen == [1, 2, 3] and c.crow is None and c.state != "taken", (when, mode, hits_seen, c.state)
+            run(c, w, 6)
+            assert c.follow == (mode == "follow") and c.stay == (mode == "sit"), (when, mode, c.state)
+            assert c.state not in ("scared", "carried") and (mode == "follow" or c.y == 1040), (c.state, c.y)
+
+
+def test_two_hits_are_not_enough():
+    c, w = fresh()
+    c.call_crow(w)
+    landed = 0
+    for _ in range(60 * 60):
+        c.update(DT, w)
+        if c.crow and landed < 2 and c.crow.state == "dive" and c.crow.hit(w, c):
+            landed += 1
+        if c.crow is None:
+            break
+    assert landed == 2 and c.state == "taken", (landed, c.state)
+
+
+def test_double_clicks_count_once():
+    c, w = fresh()
+    c.call_crow(w)
+    assert c.crow.hit(w, c) and not c.crow.hit(w, c) and c.crow.hits == 1
+
+
+def test_crow_visits_are_random_and_polite():
+    waits = []
+    for seed in range(12):
+        c, w = fresh(seed)
+        c.crows = True
+        assert 230 < c.crow_wait <= 900
+        for second in range(1000):
+            for _ in range(20):
+                c.update(0.05, w)
+            if c.crow:
+                waits.append(second)
+                break
+    assert len(waits) == 12 and max(waits) - min(waits) > 200, waits
+    for change in ("away", "calm", "off"):
+        c, w = fresh()
+        c.crows, c.crow_wait = True, 1
+        if change == "away":
+            w.user_idle = 500
+        elif change == "calm":
+            c.calm = True
+        else:
+            c.crows = False
+        run(c, w, 20)
+        assert c.crow is None, change
+
+
+def test_cancel_and_dragging_him_away():
+    c, w = fresh()
+    c.call_crow(w)
+    for _ in range(60 * 20):
+        c.update(DT, w)
+        if c.state == "carried":
+            break
+    c.cancel_crow(w)
+    run(c, w, 8)
+    assert c.crow is None and c.state != "taken" and c.y == 1040
+    c.call_crow(w)
+    c.grab()
+    for i in range(60 * 20):
+        c.drag_to(300 + (i % 600), 500)
+        c.update(DT, w)
+        assert c.state == "held" and c.crow.state != "carry"
+    c.release(0, 0)
+    attack(c, w, 30)
+    assert c.state == "taken"
 
 
 def test_food_in_a_long_random_life():

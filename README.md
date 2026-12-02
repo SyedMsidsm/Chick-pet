@@ -46,6 +46,18 @@ Now and then he gets hungry and asks for food: he peeps, chirps and says things 
 bubble. How often he asks is random, between about 2.5 and 12 minutes. Switch it off with
 **He asks for food** in the menu, and silence the peeps with **Chirp sounds**.
 
+## The crow
+
+![crow](output/gifs/crow.gif)
+
+Every 5 to 20 minutes or so (only while you are actually at the computer) a crow comes for him. It circles as a
+warning, dives, grabs him and climbs away. **Click the crow 3 times** to drive it off; the three red squares
+above it show how many hits are left. If it gets away, a broken heart appears and he stays gone until you press
+**Ctrl + Shift + CapsLock**. (Quitting and restarting the program also starts him fresh.) The menu has
+**Crow visits** to switch this off and **Call a crow now** to try it. Calm mode stops visits too.
+
+## More
+
 He can hop onto the top edge of open windows and stand there, and he hides while a fullscreen app (a video,
 game or slideshow) is in front. The **Start with Windows** menu switch adds him to your own user's startup list;
 untick it to remove him.
@@ -61,7 +73,8 @@ untick it to remove him.
 | `start_chick.pyw` | launcher without a console window |
 | `test_brain.py` | behaviour tests |
 
-The sprite sheet has 11 animations (idle, walk, run, sit, sleep, jump, play, stretch, fly, eat, peep) made of
+The sprite sheet has 13 animations (idle, walk, run, sit, sleep, jump, play, stretch, fly, eat, peep, crow,
+crow hit) made of
 40×40 pixel frames; `output/chick_spritesheet.json` lists every frame and its playback speed, so the sheet
 can also be used in a game. To change a colour or a pose, edit `make_chick_sprites.py` and rebuild:
 

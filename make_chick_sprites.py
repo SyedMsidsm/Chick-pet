@@ -435,6 +435,91 @@ def anim_peep():
     ]
 
 
+# ---------------------------------------------------------------- crow
+# Drawn larger than life by the app. Facing right; talons end on design row 24.
+CROW = {
+    "body": rgba("34344a"), "light": rgba("55557a"), "dark": rgba("1e1e2c"),
+    "edge": rgba("8f8fb4"),                 # pale rim so he shows up on dark screens
+    "beak": rgba("8a8794"), "beak_dark": rgba("54515e"),
+    "eye": rgba("ffd23c"), "pupil": rgba("b01818"),
+    "leg": rgba("b9a98a"), "feather": rgba("45455f"),
+}
+
+
+def poly(points):
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    inside = set()
+    for y in range(min(ys), max(ys) + 1):
+        for x in range(min(xs), max(xs) + 1):
+            hit, j = False, len(points) - 1
+            for i in range(len(points)):
+                (xi, yi), (xj, yj) = points[i], points[j]
+                if (yi > y + 0.5) != (yj > y + 0.5) and                         x + 0.5 < (xj - xi) * (y + 0.5 - yi) / (yj - yi) + xi:
+                    hit = not hit
+                j = i
+            if hit:
+                inside.add((x, y))
+    return inside
+
+
+def paint(cv, pts, base, light, dark):
+    for (x, y) in pts:
+        col = base
+        if (x, y - 1) not in pts:
+            col = light
+        elif (x, y + 1) not in pts:
+            col = dark
+        cv.put(x, y, col, "crow")
+
+
+def crow(wing="up", bob=0, hurt=False, feathers=()):
+    cv = Canvas()
+    y = bob
+    # tail
+    paint(cv, poly([(1, 12 + y), (10, 11 + y), (11, 17 + y), (0, 19 + y), (3, 16 + y)]),
+          CROW["dark"], CROW["body"], CROW["dark"])
+    far = {"up": [(14, 12), (9, -2), (15, 1), (21, 11)],
+           "mid": [(13, 12), (2, 7), (9, 6), (21, 11)],
+           "down": [(13, 14), (8, 25), (14, 22), (20, 15)]}[wing]
+    paint(cv, poly([(a + 2, b + y - 1) for a, b in far]), CROW["dark"], CROW["body"], CROW["dark"])
+    # talons
+    for hip in (14, 19):
+        for p in line(hip, 18 + y, hip + 1, 23 + y):
+            cv.put(*p, CROW["leg"], "crow")
+        for p in ((hip - 1, 24 + y), (hip + 1, 24 + y), (hip + 3, 24 + y), (hip + 2, 23 + y)):
+            cv.put(*p, CROW["leg"], "crow")
+    paint(cv, ell(16, 15 + y, 8.5, 5.0), CROW["body"], CROW["light"], CROW["dark"])
+    paint(cv, ell(23.5, 10.5 + y, 5.0, 4.6), CROW["body"], CROW["light"], CROW["dark"])
+    # hooked beak
+    paint(cv, poly([(27, 9 + y), (33, 11 + y), (34, 14 + y), (32, 13 + y), (27, 13 + y)]),
+          CROW["beak"], CROW["beak"], CROW["beak_dark"])
+    if hurt:
+        for p in ((23, 8), (25, 10), (24, 9), (25, 8), (23, 10)):
+            cv.put(p[0], p[1] + y, CROW["eye"], "crow")
+    else:
+        for p in ((24, 8), (25, 8), (24, 9), (25, 9)):
+            cv.put(p[0], p[1] + y, CROW["eye"], "crow")
+        cv.put(25, 9 + y, CROW["pupil"], "crow")
+        for p in ((22, 6), (23, 7), (24, 7), (25, 7), (26, 7)):     # angry brow
+            cv.put(p[0], p[1] + y, CROW["dark"], "crow")
+    near = [(a, b + y) for a, b in far]
+    paint(cv, poly(near), CROW["feather"], CROW["light"], CROW["dark"])
+    for fx, fy in feathers:
+        for p in ((fx, fy), (fx + 1, fy), (fx + 1, fy + 1), (fx + 2, fy + 1)):
+            cv.put(*p, CROW["feather"], "crow")
+    cv.outline({"crow"}, lambda part: CROW["edge"])
+    return cv.image()
+
+
+def anim_crow():
+    return [crow("up", 1), crow("mid", 0), crow("down", -1), crow("mid", 0)]
+
+
+def anim_crow_hit():
+    return [crow("up", 0, True, ((1, 2), (29, 1), (5, 24), (30, 21))),
+            crow("down", 1, True, ((0, 0), (32, -2), (2, 27), (33, 24)))]
+
+
 def anim_fly():
     flap = [("up", 0), ("half", -1), ("out", 0), ("half", 1)]
     return [chick(dy=-3 + bob, wing=wing, air=True, legs=((0, 0), (0, 0)),
@@ -467,6 +552,8 @@ ANIMS = [
     ("fly", anim_fly, 12, {}),
     ("eat", anim_eat, 7, {}),
     ("peep", anim_peep, 6, {}),
+    ("crow", anim_crow, 10, {}),
+    ("crow_hit", anim_crow_hit, 8, {}),
 ]
 
 
