@@ -25,12 +25,16 @@ BROWSER_CACHES = ("Cache", "Code Cache", "GPUCache")
 
 
 class Item:
-    def __init__(self, key, name, folders, busy=None, command=None, app=None):
+    def __init__(self, key, name, folders, busy=None, command=None, app=None, lock=None):
         self.key, self.name = key, name
         self.folders = folders if callable(folders) else lambda: folders
         self.busy = busy            # true while it must not be touched
         self.command = command      # the tool's own clean command, instead of deleting
         self.app = app              # what to close first, for messages
+        self.lock = lock            # a file that exists while it runs, quick to look for
+
+    def in_use(self):
+        return watcher(self.busy, self.lock)()
 
 
 def running(exe):
@@ -66,7 +70,7 @@ def catalog(env=os.environ):
     """Everything behind "Eat it" and the junk alarm."""
     local, roaming, j = env["LOCALAPPDATA"], env["APPDATA"], os.path.join
     items = [Item(key, name + " cache", lambda root=j(local, data): profile_caches(root),
-                  busy=lambda exe=exe: running(exe), app=name)
+                  busy=lambda exe=exe: running(exe), app=name, lock=j(local, data, "lockfile"))
              for key, name, exe, data in BROWSERS]
     return items + [
         Item("npm", "npm cache", [j(local, "npm-cache", "_cacache")], command="npm"),
@@ -128,13 +132,17 @@ def measure(items):
     return {item.key: size(item) for item in items}
 
 
-def watcher(check):
-    """check(), asked at most once every CHECK_SECONDS, and true for good once true."""
+def watcher(check, lock=None):
+    """Is it in use? True for good once it is. The lock file is looked for every time; check() is
+    slow, so it is asked at most once every CHECK_SECONDS, or when now=True."""
     seen = {"at": -1e9, "busy": False}
 
-    def busy():
-        if check and not seen["busy"] and time.monotonic() - seen["at"] >= CHECK_SECONDS:
-            seen["at"], seen["busy"] = time.monotonic(), check()
+    def busy(now=False):
+        if not seen["busy"]:
+            if lock and os.path.exists(lock):
+                seen["busy"] = True
+            elif check and (now or time.monotonic() - seen["at"] >= CHECK_SECONDS):
+                seen["at"], seen["busy"] = time.monotonic(), check()
         return seen["busy"]
     return busy
 
@@ -173,7 +181,7 @@ def run_command(name):
 
 def eat(item):
     """Returns (bytes freed, finished). Not finished means: try again once it is closed."""
-    busy = watcher(item.busy)
+    busy = watcher(item.busy, item.lock)
     if busy():
         return 0, False
     folders = [f for f in item.folders() if safe(f)]
@@ -183,7 +191,7 @@ def eat(item):
         before = size(item)
         run_command(item.command)
         return max(0, before - size(item)), True
-    freed = sum(empty(folder, busy) for folder in folders)
+    freed = sum(empty(folder, busy) for folder in folders if not busy(now=True))
     return freed, not busy()
 
 
@@ -222,13 +230,15 @@ NICE_NAMES = {"msedge": "Edge", "chrome": "Chrome", "code": "VS Code", "studio64
 def top_apps(procs, with_window, me, windir, count=6):
     """The apps using most memory that he may offer to close: (name, bytes, pids, exe).
 
-    procs: dicts with pid, ppid, name, exe and rss. System apps, Claude, he himself and whatever
+    procs: dicts with pid, ppid, name, exe, rss and, for node.exe, cmdline. System apps, Claude, he himself and whatever
     any of those are running inside are never offered.
     """
     parent = {p["pid"]: p["ppid"] for p in procs}
     keep = set()
     for p in procs:
-        if p["pid"] == me or (p["name"] or "").lower() == "claude.exe":
+        name = (p["name"] or "").lower()
+        claude = name == "claude.exe" or (name == "node.exe" and "claude" in p.get("cmdline", "").lower())
+        if p["pid"] == me or claude:
             pid = p["pid"]
             while pid and pid not in keep:
                 keep.add(pid)

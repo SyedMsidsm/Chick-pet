@@ -234,6 +234,88 @@ def test_nudge_and_memory_bubbles():
     assert len(said) == 1, said             # now and then, not non-stop
 
 
+def cells(move):
+    return {f for f, _ in MOVES[move]["frames"]}
+
+
+def test_eating_shows_the_pile_shrinking_to_nothing():
+    c, w = fresh()
+    c.eat_junk()
+    seen = []
+    for _ in range(60 * 4):
+        c.update(DT, w)
+        if c.doing != "eat":
+            break
+        stage = next((m for m in ("eat", "eat_2", "eat_1", "eat_0") if c.frame in cells(m)), None)
+        if stage and stage not in seen:
+            seen.append(stage)
+    assert seen == ["eat", "eat_2", "eat_1", "eat_0"], seen
+
+
+def test_the_junk_question_stays_until_answered():
+    for poke in ("tap", "drag", "tap before he has asked"):
+        c, w = fresh()
+        c.ask("Can I eat it?", lambda: None, angry=True)
+        if poke != "tap before he has asked":
+            assert run(c, w, 8, until=lambda: c.question)
+        if poke == "drag":
+            c.grab()
+            c.drag_to(900, 300)
+            run(c, w, 1)
+            c.release()
+        else:
+            c.tapped(1 if poke == "tap" else 2)
+        run(c, w, 20)
+        assert c.question and c.question[0] == "Can I eat it?" and not c.free(), poke
+    run(c, w, 120)
+    assert c.question is None and c.free(), "it gives up after two minutes"
+    fed = []
+    c.ask("x", lambda: fed.append(1))
+    assert run(c, w, 8, until=lambda: c.question)
+    dict(c.question[1])["Yes, eat it"]()
+    assert fed == [1] and c.question is None
+
+
+def test_mouse_on_another_screen_he_watches_and_jumps():
+    c, w = fresh(floors=[(0, 0, 1920, 1032), (1920, 0, 3840, 1032)])
+    c.x = 900
+    c.set_mode("follow")
+    w.cursor = (3000, 900)
+    assert run(c, w, 20, until=lambda: c.base == "sit")
+    top, seen = c.y, set()
+    for _ in range(60 * 8):
+        c.update(DT, w)
+        top = min(top, c.y)
+        seen.add(c.frame)
+    assert top < 1032 - 40 and len(seen) > 10, (top, len(seen))
+    run(c, w, 3)
+    assert c.y == 1032 and c.x < 1920
+
+
+def test_full_memory_is_told_in_every_mode():
+    for mode in ("sit", "follow"):
+        c, w = fresh(mode=mode)
+        w.memory_full = True
+        assert run(c, w, 10, until=lambda: c.bubble and c.bubble[0] == MEMORY_FULL), mode
+        run(c, w, 12)
+        assert c.doing == mode and c.bubble is None
+
+
+def test_reminders_missed_while_asleep_are_skipped():
+    import types
+    import desktop_pet as dp
+    said = []
+    cat = types.SimpleNamespace(free=lambda: False, nudge=said.append)     # napping
+    app = types.SimpleNamespace(cat=cat, care=Care(dict(DEFAULTS), 0), front=False, news=None,
+                                later={}, meal=None, junk_total=lambda: 0,
+                                world=types.SimpleNamespace(user_idle=AWAY + 1))
+    app.care.nudge_at = 0                                       # one is due while you are away
+    dp.PetApp.care_step(app, 0)
+    app.world.user_idle, cat.free = 0, lambda: True             # you come back
+    dp.PetApp.care_step(app, 1)
+    assert not said
+
+
 def test_eating_junk_takes_about_two_seconds():
     c, w = fresh()
     c.set_mode("sit")
@@ -324,6 +406,7 @@ def test_random_pokes_never_break_him():
         w.user_idle, w.foods[:] = 0, []
         c.set_focus(False)
         c.tapped(2)
+        c.not_now()                         # a question left unanswered would wait
         assert run(c, w, 30, until=c.free) and 0 <= c.x <= 1920 and c.y <= 1032
 
 
