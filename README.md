@@ -1,32 +1,21 @@
-# Chick Pet
+# Abu Karsh
 
-A little pixel-art chick that lives on your Windows desktop. It wanders along the taskbar, hops onto
-window edges, naps, plays, asks you for food and follows your mouse, flying when the cursor is up high.
-It sits on top of your other windows with a transparent background and never takes focus, so it
-stays out of your way.
+My cat, as a pixel pet on the Windows desktop. He walks along the taskbar, jumps onto window edges, naps,
+watches your mouse, and looks after the laptop: he eats cache junk when you let him, shows which apps use
+the most memory, and reminds you to drink water and rest your eyes.
 
-![All animations](output/chick_preview.png)
+## Run him
 
-| Walk | Run | Fly | Eat | Beg | Sleep |
-|:---:|:---:|:---:|:---:|:---:|:---:|
-| ![walk](output/gifs/walk.gif) | ![run](output/gifs/run.gif) | ![fly](output/gifs/fly.gif) | ![eat](output/gifs/eat.gif) | ![peep](output/gifs/peep.gif) | ![sleep](output/gifs/sleep.gif) |
-
-## Run it
-
-You need Windows, Python 3 and Pillow:
+You need Windows, Python 3, Pillow and psutil:
 
 ```powershell
-pip install pillow
+pip install pillow psutil
 ```
 
-Then double-click **`start_chick.pyw`** (no console window), or run:
+Then double-click **`abu_karsh.pyw`** (no console window). Only one of him runs at a time.
 
-```powershell
-python desktop_pet.py
-```
-
-Only one chick runs at a time. To restart it, right-click the chick, choose **Quit**, and start it again.
-Keep the `output` folder next to the scripts, because the pet loads its sprite sheet from there.
+From his first start he also **starts with Windows**. Untick that in his menu to stop it.
+Keep the `output` and `sounds` folders next to the scripts.
 
 ## Controls
 
@@ -34,52 +23,61 @@ Keep the `output` folder next to the scripts, because the pet loads its sprite s
 |---|---|
 | **Tap him once** | sits and stays |
 | **Tap him twice** | roams freely |
-| **Tap him three times** | follows your mouse, running along the bottom or flying when the cursor is higher |
+| **Tap him three times** | follows your mouse; if it is out of reach he watches it or jumps at it, and if it rests near him he pounces |
 | **Press any mouse button** while he follows | stops following and sits |
-| **Hold the mouse button on his head and rub** (or just rub over it) | holds still and shows hearts |
-| **Drag him and let go** | picks him up, flaps, and flies where you tossed him |
-| **Ctrl + Alt** (together, nothing else) | a treat falls from a random spot and he runs over to eat it |
-| **Ctrl + Shift + CapsLock** | sends him away; press again to call him back beside your cursor |
-| **Right-click him** | menu: actions, follow mode, food, sounds, hide for 15 minutes, start with Windows, quit |
+| **Rub his head** | purrs |
+| **Drag him and let go** | hangs from your hand, then lands on his feet |
+| **Ctrl + Alt** (together, nothing else) | a fish or a biscuit drops and he runs to eat it |
+| **Ctrl + Shift + CapsLock** | hides him; press again to call him back beside your cursor |
+| **Right-click him** | the menu |
 
-Now and then he gets hungry and asks for food: he peeps, chirps and says things like "Feed me!" in a speech
-bubble. How often he asks is random, between about 2.5 and 12 minutes. Switch it off with
-**He asks for food** in the menu, and silence the peeps with **Chirp sounds**.
+When you are away he loafs, then sleeps, and stretches when you come back. He moves faster while the
+processor is busy, and tells you when memory is nearly full. He hides while a full-screen app is in front.
 
-## The crow
+## Looking after the laptop
 
-![crow](output/gifs/crow.gif)
+- **Refresh** (top of the menu): the junk he can eat now with sizes and an **Eat it** button, the apps using
+  the most memory with **Close ticked**, and a note when a restart would help (7 days or more).
+- **Junk alarm**: when the junk is over the limit (3 GB; pick 1, 3, 5 or 10) he gets angry and asks, at most
+  once a day. He eats only if you say yes.
+- **Reminders** every 30 minutes (15, 30, 45, 60 or off), in turn: water, then a short break.
+- **Focus for 25 minutes**: he rests quietly. No sounds, reminders or alarms until it ends.
 
-Every 5 to 20 minutes or so (only while you are actually at the computer) a crow comes for him. It circles as a
-warning, dives, grabs him and climbs away. **Click the crow 3 times** to drive it off; the three red squares
-above it show how many hits are left. If it gets away, a broken heart appears and he stays gone until you press
-**Ctrl + Shift + CapsLock**. (Quitting and restarting the program also starts him fresh.) The menu has
-**Crow visits** to switch this off and **Call a crow now** to try it. Calm mode stops visits too.
+## What he is allowed to delete
 
-## More
+Only these cache folders, listed in [`junk.py`](junk.py). He empties them and leaves the folder itself.
 
-He can hop onto the top edge of open windows and stand there, and he hides while a fullscreen app (a video,
-game or slideshow) is in front. The **Start with Windows** menu switch adds him to your own user's startup list;
-untick it to remove him.
+| Junk | How |
+|---|---|
+| Chrome, Edge, Brave: `Cache`, `Code Cache`, `GPUCache` of each profile | only while that browser is fully closed |
+| npm cache | `npm cache clean --force` |
+| pip cache | `python -m pip cache purge` |
+| Graphics caches (NVIDIA, AMD, Direct3D) | files in use are skipped |
+| Old VS Code extension installers | |
+| Gradle cache | only from **Eat Gradle's junk...**, with its own yes, while Android Studio and Gradle are closed |
+
+Never anything else: no projects, downloads, photos, logins, cookies, website storage or temp files. Links are
+never followed. Nothing is deleted without your click, and what he eats does not go to the Recycle Bin.
+
+If a browser is open when you say yes, he eats the rest and finishes that part when you close it (until he
+quits or the day ends).
 
 ## How it is built
 
 | File | What it does |
 |---|---|
-| `make_chick_sprites.py` | draws every animation frame from code and writes the sprite sheet to `output/` |
-| `brain.py` | behaviour and physics: states, walking, jumping, flying, following, petting, hunger and food. It has no Windows code, so it runs and tests without a screen |
-| `desktop_pet.py` | the Windows side: transparent always-on-top windows, mouse and keyboard checks, speech bubble, food windows, menu |
-| `chick_sounds.py` | synthesises the peeps and plays them |
-| `start_chick.pyw` | launcher without a console window |
-| `test_brain.py` | behaviour tests |
+| `brain.py` | behaviour and reminders. No Windows code, so it runs and tests without a screen |
+| `desktop_pet.py` | the Windows side: transparent windows, mouse and keys, bubbles, Refresh window, menu, sound |
+| `junk.py` | the cleaner and the list of apps that may be closed |
+| `cat_art.py`, `cat_moves.py` | draw him and his moves from code |
+| `make_cat_sprites.py` | writes `output/abu_karsh.png` and `.json` (needs numpy) |
+| `output/preview.html` | his moves and sounds in a browser |
+| `settings.json` | your menu choices, made on first use and not kept in git |
 
-The sprite sheet has 13 animations (idle, walk, run, sit, sleep, jump, play, stretch, fly, eat, peep, crow,
-crow hit) made of
-40×40 pixel frames; `output/chick_spritesheet.json` lists every frame and its playback speed, so the sheet
-can also be used in a game. To change a colour or a pose, edit `make_chick_sprites.py` and rebuild:
+After changing how he looks or moves:
 
 ```powershell
-python make_chick_sprites.py
+python make_cat_sprites.py
 ```
 
 ## Tests
@@ -88,13 +86,17 @@ python make_chick_sprites.py
 python test_brain.py
 ```
 
-These run the behaviour through long simulated sessions (every state, food from every position, following,
-tapping, asking, and so on). One test briefly writes and removes a temporary startup entry under a test name;
-it does not touch the real **Start with Windows** setting.
+```powershell
+python test_junk.py
+```
+
+They use a fake clock, no screen, and fake folders in a temp directory: your real caches are never touched.
+One test writes and removes a temporary startup entry under a test name.
 
 ## Privacy
 
-The pet reads your cursor position, which mouse buttons and which of Ctrl, Alt and the other keys are held
-down at that moment (to recognise Ctrl+Alt and the hide shortcut), how long you have been idle, and the
-position and size of open windows (to find edges to stand on). It does not record what you type, read
-what is on your screen, or send anything over the network.
+He reads your cursor position, which mouse buttons and which of Ctrl, Alt and the other keys are held down
+at that moment (for Ctrl+Alt and the hide shortcut), how long you have been idle, and the position of open
+windows. For Refresh and junk he reads running program names, their memory use and command lines of Java
+(to see whether Gradle is running), and the sizes of the cache folders above. He records nothing you type
+and sends nothing over the network.

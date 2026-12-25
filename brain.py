@@ -1,22 +1,28 @@
-"""The chick's behaviour and physics. No GUI or Windows code in here.
+"""How Abu Karsh behaves, and when he speaks up. No GUI or Windows code in here.
 
-Coordinates are screen pixels. (x, y) is the point between the chick's feet.
+Coordinates are screen pixels; (x, y) is the point between his paws. Every behaviour is a generator
+that is sent the milliseconds since the last frame, as in output/preview.html.
 """
 import math
 import random
 from collections import namedtuple
 
-# A window's top edge the chick can stand on.
+# A window's top edge he can stand on.
 Ledge = namedtuple("Ledge", "id x0 x1 y")
 
-
-FOOD_KINDS = ("seeds", "corn", "worm")
-ASK_PHRASES = ("Peep peep! Feed me!", "I'm hungry!", "Food? Please?", "Got any seeds?",
-               "Snack time?", "Tummy rumbles...", "Peep! Peep! Peep!", "Feed meee!",
-               "Is it dinner yet?", "Something yummy?")
-PEEP_EVERY, PEEP_SHOWN = 2.4, 2.2      # seconds between calls, and how long each is shown
-BITES = 6
-EAT_REACH = 15              # sprite pixels from the middle of his body to the beak tip
+GB = 1024 ** 3
+TREATS = ("fish", "biscuit")
+BITES = 3
+REACH = 27                  # art pixels from the middle of his body to a treat under his nose
+MARGIN = 62                 # art pixels he keeps from a screen edge
+LEDGE_MARGIN = 22           # and from the end of a window top
+AWAY = 180                  # seconds without keyboard or mouse before he lies down
+BACK = 5                    # and you are back when you touched one this recently
+ASK_WAIT = 120000           # how long he glares, waiting for an answer
+FOCUS_MINUTES = 25
+MEMORY_FULL = "Phew. Memory is almost full."
+NUDGES = ("Time for some water?", "Short break? Rest your eyes.")
+DEFAULTS = {"sounds": True, "autostart": True, "limit_gb": 3, "nudge_minutes": 30, "alarm_day": ""}
 
 
 class Food:
@@ -41,160 +47,33 @@ class Food:
                 self.vy, self.landed = 0.0, True
 
 
-CROW_HITS = 3
-CROW_GAP = (300, 1200)      # seconds of you being around between visits (5 to 20 minutes)
-CROW_GRIP = 29              # sprite pixels from the crow's talons down to the carried chick's feet
-
-
-class Crow:
-    """Swoops in, circles, dives, grabs the chick and flies off, unless hit three times.
-
-    (x, y) is the point at its talons.
-    """
-
-    def __init__(self, world, chick, rng):
-        s = chick.s
-        area = world.floor_at(chick.x, chick.y)
-        side = rng.choice((-1, 1))
-        self.x = area[0] - 30 * s if side < 0 else area[2] + 30 * s
-        self.y = area[1] + 70 * s
-        self.vx = self.vy = 0.0
-        self.dir = -side
-        self.state, self.t = "arrive", 0.0
-        self.resume = "arrive"              # what to carry on with after being hit
-        self.hits, self.clock, self.hit_at = 0, 0.0, -9.0
-        self.grabbed_at = None              # where the chick was when it was snatched
-
-    @property
-    def carrying(self):
-        return self.state == "carry" or (self.state == "hit" and self.resume == "carry")
-
-    def hit(self, world, chick):
-        """You clicked it. True if the blow landed."""
-        if self.state in ("flee", "gone") or self.clock - self.hit_at < 0.3:
-            return False
-        self.hit_at = self.clock
-        self.hits += 1
-        chick.events.append("caw")
-        away = -self.dir
-        if self.hits >= CROW_HITS:
-            if self.carrying:
-                chick.dropped()
-            self.state, self.t = "flee", 0.0
-            self.vx, self.vy = away * 260.0 * chick.s, -230.0 * chick.s
-        else:
-            if self.state != "hit":
-                self.resume = "dive" if self.state == "arrive" else self.state
-            self.state, self.t = "hit", 0.0
-            self.vx, self.vy = away * 90.0 * chick.s, -45.0 * chick.s
-        return True
-
-    def _go(self, tx, ty, speed, dt):
-        """Steer toward a point, easing in, never faster than `speed`."""
-        want_x, want_y = (tx - self.x) * 2.5, (ty - self.y) * 2.5
-        size = math.hypot(want_x, want_y)
-        if size > speed:
-            want_x, want_y = want_x * speed / size, want_y * speed / size
-        ease = min(1.0, 4 * dt)
-        self.vx += (want_x - self.vx) * ease
-        self.vy += (want_y - self.vy) * ease
-        self.x += self.vx * dt
-        self.y += self.vy * dt
-        if abs(self.vx) > 8:
-            self.dir = 1 if self.vx > 0 else -1
-
-    def update(self, dt, world, chick):
-        s = chick.s
-        self.t += dt
-        self.clock += dt
-        area = world.floor_at(chick.x, chick.y)
-        if self.state == "arrive":          # circle above him: your warning
-            sway = math.sin(self.t * 2.6)
-            self._go(chick.x + sway * 60 * s, max(chick.y - 95 * s, area[1] + 30 * s), 190 * s, dt)
-            if self.t > 3.5:
-                self.state, self.t = "dive", 0.0
-        elif self.state == "dive":
-            tx, ty = chick.x, chick.y - CROW_GRIP * s
-            self._go(tx, ty, (70 + min(self.t, 2.0) * 45) * s, dt)
-            if chick.state != "held" and math.hypot(tx - self.x, ty - self.y) < 7 * s:
-                self.state, self.t = "carry", 0.0
-                self.grabbed_at = (chick.x, chick.y)
-                self.exit_dir = 1 if self.x < (area[0] + area[2]) / 2 else -1
-                chick.snatched()
-                chick.events.append("caw")
-        elif self.state == "carry":         # heavy load: climbs slowly toward the top
-            self._go(self.x + self.exit_dir * 60 * s, area[1] - 90 * s, 52 * s, dt)
-            self.x = max(area[0] + 25 * s, min(area[2] - 25 * s, self.x))
-            if self.y < area[1] - 25 * s:
-                self.state = "gone"
-        elif self.state == "hit":           # reels back, then comes again
-            slow = math.exp(-3.5 * dt)
-            self.vx, self.vy = self.vx * slow, self.vy * slow
-            self.x = max(area[0] + 25 * s, min(area[2] - 25 * s, self.x + self.vx * dt))
-            self.y = max(area[1] + 5 * s, min(area[3] - CROW_GRIP * s, self.y + self.vy * dt))
-            if self.t > 0.75:
-                self.state, self.t = self.resume, 0.0
-        elif self.state == "flee":
-            self.x += self.vx * dt
-            self.y += self.vy * dt
-            if abs(self.vx) > 8:
-                self.dir = 1 if self.vx > 0 else -1
-            if self.y < area[1] - 60 * s or not area[0] - 60 * s < self.x < area[2] + 60 * s:
-                self.state = "gone"
-        if self.carrying:
-            chick.x, chick.y = self.x, self.y + CROW_GRIP * s
-            chick.dir = self.dir
-
-    def frame(self):
-        """(animation name, frame index) for drawing."""
-        if self.state == "hit" or (self.state == "flee" and self.t < 0.6):
-            return "crow_hit", int(self.clock * 8) % 2
-        rate = 14 if self.carrying or self.state == "flee" else 9
-        return "crow", int(self.clock * rate) % 4
-
-
-def drop_food(world, scale, rng, kind=None):
-    """Let a treat fall from a random spot along the top of a random screen."""
+def drop_food(world, scale, rng, kind=None, area=None):
+    """Let a treat fall from a random spot along the top of a screen."""
     if sum(f.bites > 0 for f in world.foods) >= 3:
         return None
-    area = rng.choice(world.floors)
-    x = rng.uniform(area[0] + 40 * scale, area[2] - 40 * scale)
-    food = Food(x, area[1] - 10 * scale, area[3], kind or rng.choice(FOOD_KINDS))
+    area = area or rng.choice(world.floors)
+    x = rng.uniform(area[0] + 80 * scale, area[2] - 80 * scale)
+    food = Food(x, area[1] - 10 * scale, area[3], kind or rng.choice(TREATS))
     world.foods.append(food)
     return food
 
 
 class World:
-    def __init__(self, floors, ledges=(), cursor=(0, 0), user_idle=0.0, mouse_down=False):
-        self.mouse_pressed = False      # any mouse button went down just now
-        self.foods = []
+    def __init__(self, floors, ledges=(), cursor=(0, 0), user_idle=0.0):
         self.floors = list(floors)      # work areas: (left, top, right, bottom)
         self.ledges = list(ledges)
         self.cursor = cursor
         self.user_idle = user_idle      # seconds since last keyboard/mouse input
-        self.mouse_down = mouse_down
+        self.mouse_pressed = False      # any mouse button went down just now
+        self.foods = []
+        self.busy = False               # the processor is working hard
+        self.memory_full = False
 
     def floor_at(self, x, y):
         """Work area for column x (the nearest one if x is off every screen)."""
         def dist(f):
-            dx = max(f[0] - x, 0, x - f[2])
-            dy = max(f[1] - y, 0, y - f[3])
-            return (dx, dy)
+            return max(f[0] - x, 0, x - f[2]), max(f[1] - y, 0, y - f[3])
         return min(self.floors, key=dist)
-
-    def has_floor(self, x):
-        return any(f[0] <= x <= f[2] for f in self.floors)
-
-
-FPS = {"eat": 7, "peep": 6, "fly": 12, "idle": 5, "walk": 10, "run": 14, "sit": 6, "sleep": 2.5, "play": 8, "stretch": 6}
-# idle sheet frames: 0-3 breathing, 4-5 blink
-BREATH = (0, 0, 1, 1, 2, 2, 3, 3)
-# Following: the farthest the cursor can get from the middle of his body, in sprite
-# pixels. Inside this distance he holds still, so he can still be tapped and petted.
-FOLLOW_REACH = 30
-# How eagerly he springs after the cursor (higher is snappier, lower is floatier).
-FOLLOW_SPRING = 15.0
-CROUCH_TIME, LAND_TIME, TURN_TIME = 0.14, 0.2, 0.16
 
 
 class Rub:
@@ -249,843 +128,620 @@ class Taps:
         return n
 
 
-class Chick:
-    def __init__(self, world, scale=3, rng=None):
-        self.s = scale
+class Care:
+    """What to tell you, and when. The time is passed in, so tests use a fake clock."""
+
+    def __init__(self, settings, now):
+        self.settings = settings
+        self.count = 0
+        self.focus_until = None
+        self.restart(now)
+
+    def restart(self, now):
+        self.nudge_at = now + self.settings["nudge_minutes"] * 60
+
+    def focus(self, now, on):
+        self.focus_until = now + FOCUS_MINUTES * 60 if on else None
+
+    def quiet(self, covered):
+        """No sounds, nudges or alarms: they wait."""
+        return covered or self.focus_until is not None
+
+    def due(self, now, today, away, covered, junk):
+        """(what, detail) if something should be said right now, else None."""
+        every = self.settings["nudge_minutes"] * 60
+        if self.focus_until is not None:
+            if now < self.focus_until or away or covered:
+                return None
+            self.focus_until = None
+            return "focus_done", "Well done! You focused for %d minutes." % FOCUS_MINUTES
+        if covered:
+            return None
+        if away:                                    # nudges you miss are skipped
+            if every and now >= self.nudge_at:
+                self.nudge_at = now + every
+            return None
+        if junk > self.settings["limit_gb"] * GB and self.settings["alarm_day"] != today:
+            self.settings["alarm_day"] = today
+            return "junk", junk
+        if every and now >= self.nudge_at:
+            self.nudge_at = now + every
+            text = NUDGES[self.count % len(NUDGES)]
+            self.count += 1
+            return "nudge", text
+        return None
+
+
+class Cat:
+    def __init__(self, world, moves, scale=2, rng=None, eyes=()):
+        self.world, self.s = world, scale
         self.rng = rng or random.Random()
+        self.moves = {name: (m["loop"], m["frames"], m.get("stride"),
+                             sum(ms for _, ms in m["frames"])) for name, m in moves.items()}
+        self.eyes = {int(n) for n in eyes}
         f = world.floors[0]
-        self.x = self.rng.uniform(f[0] + 60 * scale, max(f[0] + 61 * scale, f[2] - 60 * scale))
-        self.y = f[1] + 60 * scale      # drops in from the top
-        self.vx = self.vy = 0.0
+        self.x = self.rng.uniform(f[0] + 2 * MARGIN * scale, f[2] - 2 * MARGIN * scale)
+        self.y = f[1] + 100 * scale         # drops in from the top
         self.dir = 1
-        self.ledge = None               # id of the window it stands on, None = taskbar
-        self.state, self.t, self.dur = "air", 0.0, 0.0
-        self.queue = []                 # states to run after the current one
-        self.emote, self.emote_t = None, 0.0
-        self.energy = 1.0
-        self.chase_enabled = False      # random mouse chasing while roaming
-        self.stay = False               # told to sit and stay
-        self.follow = False             # stick with the mouse, flying if needed
-        self.petting = 0.0              # seconds of happy face left
-        self.moving = 0.0               # while following: recently moved
-        self.on_ground = False
-        self.hunger = self.rng.uniform(0.0, 0.5)   # 1.0 = time to ask for food
-        self.hunger_secs = self.rng.uniform(150, 720)   # how long until he next asks
-        self.asks_food = True
-        self.ask_count, self.ask_cooldown = 0, 0.0
-        self.fetching, self.resume = False, "roam"
-        self.eat_frame = -1
-        self.events = []                # things the screen should react to, e.g. "peep"
-        self.said_at, self.said = -99.0, ""
-        self.peep_at = 0.0
-        self.crows = False              # the app switches visits on
-        self.crow = None
-        self.crow_wait = self.rng.uniform(240, 900)
-        self.after_crow = "roam"
-        self.grabbed_at = None          # where he was when the crow snatched him
-        self.hop = 0.0                  # drawing offset: wingbeats and scurrying hops
-        self.stride = self.flap = 0.0   # leg and wing animation positions
-        self.landed = self.turned = 0.0  # short squash timers
-        self.touched = False            # mouse button is held on him
-        self.calm = False
-        self.clock = 0.0
-        self.chase_cooldown = 15.0
-        self.blink_at = 2.0
-        self.jump_v = (0.0, 0.0)
-        self.ignore = None               # ledge being hopped off
+        self.frame = self.at("idle", 0)
+        self.ledge = None                   # id of the window he stands on, None = taskbar
+        self.base = "stand"                 # stand, sit, loaf or sleep
+        self.mode = "roam"                  # roam, sit (and stay) or follow
+        self.focus = False
+        self.touched = False                # a mouse button is held on him
+        self.air = False                    # mid jump, fall or in your hand
+        self.bubble = None                  # (words, ((button, action), ...))
+        self.events = []                    # ("sound", name), ("loop", name) or ("hush",)
+        self.clock, self.petting, self.tired_at = 0.0, 0.0, -1e9
+        self.doing, self.job = "", None
+        self.do("greet", self.greet())
 
-    # ------------------------------------------------------------ helpers
-    @property
-    def gravity(self):
-        return 650.0 * self.s
+    # ------------------------------------------------------------ running a behaviour
+    def do(self, name, job):
+        self.doing, self.job = name, job
+        self.bubble, self.air = None, False
+        self.events.append(("hush",))
+        self._send(None)
 
-    @property
-    def resting(self):
-        return self.state in ("sit_down", "sit", "sleep")
+    def _send(self, ms):
+        try:
+            self.job.send(ms)
+        except StopIteration:
+            self.job = None
 
-    def say(self, emote, seconds=1.4):
-        self.emote, self.emote_t = emote, seconds
-
-    def _enter(self, state, dur=None):
-        self.state, self.t = state, 0.0
-        defaults = {
-            "idle": (1.5, 4.5), "walk": (2.5, 7), "run": (1.2, 3), "sit": (4, 10),
-            "sleep": (25, 70), "play": (3.5, 7), "chase": (5, 10), "beg": (8.5, 11.5),
-            "chew": (0.9, 0.9),
-        }
-        fixed = {"stretch": 8 / FPS["stretch"], "sit_down": 3 / FPS["sit"],
-                 "stand_up": 3 / FPS["sit"], "crouch": CROUCH_TIME,
-                 "land": LAND_TIME, "turn": TURN_TIME}
-        if dur is not None:
-            self.dur = dur
-        elif state in fixed:
-            self.dur = fixed[state]
+    def _carry_on(self):
+        """Back to whatever he is meant to be doing."""
+        if self.focus:
+            self.do("focus", self.rest())
+        elif self.mode == "sit":
+            self.do("sit", self.sit_still())
+        elif self.mode == "follow":
+            self.do("follow", self.chase())
         else:
-            self.dur = self.rng.uniform(*defaults.get(state, (999, 999)))
-        if state == "sleep":
-            self.say("zzz", 0)
-        if state == "beg":
-            self.peep_at = 0.0
-        if state not in ("air", "held"):
-            self.vx = self.vy = 0.0
+            self.do("roam", self.roam())
 
-    def face(self, direction):
-        """Turn around with a short squash instead of snapping."""
-        if direction != self.dir:
-            self.dir = direction
-            self.queue.insert(0, (self.state, self.dur))
-            self._enter("turn")
-            return True
-        return False
-
-    def _next(self, world):
-        if self.queue:
-            state, dur = self.queue.pop(0)
-            self._enter(state, dur)
-        else:
-            self._decide(world)
-
-    # ------------------------------------------------------------ requests
-    def request(self, action, world):
-        """Start an action, going through any in-between poses it needs."""
-        if self.crow or self.state == "taken":
-            return
-        if self.state in ("follow", "fetch", "eat"):
-            if self.follow:
-                return
-            self.state, self.t = "air", 0.0
-        if self.state in ("held", "air", "crouch"):
-            return
-        was_resting = self.resting
-        self.queue = []
-        steps = []
-        if was_resting and action not in ("sit", "sleep"):
-            steps.append(("stand_up", None))
-        if action == "sleep":
-            if self.ledge is not None:      # always nap on the taskbar
-                self.queue = [("sleep_after_drop", None)]
-                self._drop()
-                return
-            if not was_resting:
-                steps.append(("sit_down", None))
-            steps += [("sit", 2.0), ("sleep", None)]
-        elif action == "sit":
-            if not was_resting:
-                steps.append(("sit_down", None))
-            steps.append(("sit", None))
-        elif action == "jump":
-            self.jump_v = (self.dir * 25 * self.s, -230 * self.s)
-            steps.append(("crouch", None))
-        elif action == "perch":
-            if not self._plan_perch(world):
-                steps.append(("walk", None))
-            else:
-                steps.append(("crouch", None))
-        else:
-            steps.append((action, None))
-        self.queue = steps
-        self._next(world)
-
-    def _drop(self):
-        """Hop off a window ledge, falling past it."""
-        self.ignore = self.ledge
-        self.jump_v = (self.dir * 45 * self.s, -110 * self.s)
-        self._enter("crouch")
-
-    def _aim(self, tx, ty):
-        """Launch velocity that lands the feet on (tx, ty)."""
-        rise = max(self.y - ty, 0) + 25 * self.s
-        up = math.sqrt(2 * rise / self.gravity)
-        down = math.sqrt(2 * max(ty - (self.y - rise), 1) / self.gravity)
-        return ((tx - self.x) / (up + down), -self.gravity * up)
-
-    def _plan_perch(self, world):
-        reach_x, reach_y = 260 * self.s, 230 * self.s
-        margin = 14 * self.s
-        options = []
-        for l in world.ledges:
-            if l.id == self.ledge or l.x1 - l.x0 < 3 * margin:
-                continue
-            tx = min(max(self.x + self.rng.uniform(-40, 40) * self.s, l.x0 + margin), l.x1 - margin)
-            if abs(tx - self.x) <= reach_x and -reach_y < l.y - self.y < reach_y:
-                options.append((tx, l.y))
-        if not options:
-            return False
-        tx, ty = self.rng.choice(options)
-        self.dir = 1 if tx >= self.x else -1
-        self.jump_v = self._aim(tx, ty)
-        return True
-
-    def _decide(self, world):
-        if self.state == "chew":
-            return self._resume(world)
-        if self.state == "beg":
-            self.ask_count += 1
-            self.ask_cooldown = 50.0
-            if self.ask_count >= 4:         # nobody's coming: give up for a while
-                self.ask_count = 0
-                self._reset_hunger()
-        if self.stay:
-            if self.state in ("sit", "sit_down"):
-                return self._enter("sit")
-            return self.request("sit", world)
-        if self.state == "sit":
-            if self.ledge is None and (self.energy < 0.6 or self.rng.random() < 0.35):
-                return self._enter("sleep")
-            return self.request(self.rng.choice(["idle", "stretch", "walk"]), world)
-        if self.state == "sleep":
-            self.energy = 1.0
-            self.queue = [("stretch", None), ("idle", None)]
-            return self._enter("stand_up")
-        if self.state in ("sit_down",):
-            return self._enter("sit")
-        if (self.hunger >= 1.0 and self.asks_food and self.ask_cooldown <= 0
-                and not self.calm and world.user_idle < 120 and not world.foods):
-            return self._enter("beg")
-        if self.energy < 0.2 or (world.user_idle > 180 and self.rng.random() < 0.6):
-            return self.request("sleep", world)
-        if self.calm:
-            weights = {"idle": 35, "sit": 40, "sleep": 15, "stretch": 5, "walk": 5}
-        else:
-            weights = {"idle": 24, "walk": 32, "run": 9, "jump": 7, "sit": 9,
-                       "stretch": 6, "play": 8, "perch": 9 if world.ledges else 0,
-                       "chase": 7 if self._can_chase(world) else 0}
-            if self.energy < 0.5:
-                weights.update(sit=22, sleep=12, run=3)
-        if self.state in weights and self.state != "walk":
-            weights[self.state] *= 0.25
-        action = self.rng.choices(list(weights), weights=list(weights.values()))[0]
-        if action in ("walk", "run") and self.rng.random() < 0.4:
-            self.request(action, world)
-            self.face(-self.dir)
-            return
-        self.request(action, world)
-
-    def _can_chase(self, world):
-        return (self.chase_enabled and self.chase_cooldown <= 0 and world.user_idle < 5
-                and abs(world.cursor[0] - self.x) < 500 * self.s)
-
-    # ------------------------------------------------------------ input
-    def tapped(self, taps, world):
-        """One tap: sit and stay. Two: roam freely. Three: follow the mouse."""
-        if self.crow or self.state == "taken":
-            return                      # no time for tricks
-        mode = {1: "sit", 2: "roam", 3: "follow"}[taps]
-        if self.fetching:               # he's busy with food; do it afterwards
-            self.resume = mode
-            return
-        self.set_mode(mode, world)
-
-    def set_mode(self, mode, world):
-        if self.crow or self.state == "taken":
-            self.after_crow = mode      # if he survives, that's what he does next
-            return
-        self.stay = mode == "sit"
-        self.set_follow(mode == "follow")
-        if mode == "follow":
-            return
-        if mode == "roam":
-            self.say("note")
-        if self.state in ("air", "crouch", "land", "held"):
-            # finish the jump or fall first
-            self.queue = [("sit_down", None), ("sit", None)] if self.stay else []
-        elif self.stay:
-            if self.state in ("sit", "sit_down"):
-                return
-            if self.state == "sleep":
-                self.queue = []
-                self._enter("sit")
-            else:
-                self.request("sit", world)
-        else:
-            self.request("walk", world)
-
-    def stroke(self):
-        """His head is being rubbed: hold still, look happy, show hearts."""
-        if self.crow or self.state in ("held", "air", "taken"):
-            return
-        self.petting = 1.1
-        self.say("love", 1.4)
-
-    def set_follow(self, on):
-        self.follow = on
-        if on:
-            self.say("heart")
-        elif self.state == "follow":
-            self.state, self.t = "air", 0.0
-            self.vx = self.vy = 0.0
-
-    def grab(self):
-        if self.state in ("carried", "taken"):
-            return
-        self.queue = []
-        self.ledge = None
-        self._enter("held")
-        self.say("surprise", 0.8)
-
-    def drag_to(self, x, y):
-        if self.state in ("carried", "taken"):
-            return
-        self.x, self.y = x, y
-
-    def release(self, vx, vy):
-        if self.state in ("carried", "taken"):
-            return
-        cap = 600 * self.s
-        self.vx = max(-cap, min(cap, vx))
-        self.vy = max(-cap, min(cap, vy))
-        if abs(self.vx) > 20:
-            self.dir = 1 if self.vx > 0 else -1
-        self.state, self.t = "air", 0.0
-
-    # ------------------------------------------------------------ update
     def update(self, dt, world):
+        self.world = world
         self.clock += dt
-        self.t += dt
-        self.chase_cooldown -= dt
-        self.emote_t = max(0.0, self.emote_t - dt)
-        if self.state == "sleep":
-            self.energy = min(1.0, self.energy + dt / 40)
-        else:
-            drain = {"run": 1 / 90, "chase": 1 / 90, "play": 1 / 150}.get(self.state, 1 / 400)
-            self.energy = max(0.0, self.energy - dt * drain)
-
-        if self.state == "held":
-            return
-        self.petting = max(0.0, self.petting - dt)
-        self.ask_cooldown -= dt
-        if self.state not in ("sleep", "held") and not self.fetching:
-            self.hunger = min(1.5, self.hunger + dt / self.hunger_secs)
         for f in world.foods:
             f.update(dt, self.s)
         world.foods[:] = [f for f in world.foods if f.bites > 0 and f.age < 150]
-        self.moving = max(0.0, self.moving - dt)
-        if self.state == "taken":
-            return
-        if self._crow_update(dt, world):
-            return
-        self.landed = max(0.0, self.landed - dt)
-        self.turned = max(0.0, self.turned - dt)
-        self.hop = 0.0
-        if self._food_update(dt, world):
-            return
-        if self.follow and world.mouse_pressed:
-            self.set_mode("sit", world)     # any mouse button calls him off
-        if self.follow:
-            if self.state != "follow":      # drop whatever he was doing, right now
-                self.queue, self.ledge, self.ignore = [], None, None
-                self.vx = self.vy = 0.0
-                self.state, self.t = "follow", 0.0
-                self.on_ground = self.y >= world.floor_at(self.x, self.y)[3] - 1
-            if not self.touched:
-                self._track(dt, world)
-            else:
-                self.vx = self.vy = 0.0
-            return
-        if (self.petting or self.touched) and self.state not in ("air", "crouch", "land"):
-            self.t -= dt                    # stay put until the petting stops
-            self._supported(world)
-            return
-        if self.state == "beg":
-            if self.t >= self.peep_at and self.t + PEEP_SHOWN <= self.dur + 0.3:   # room to say it all
-                self.peep_at = self.t + PEEP_EVERY
-                self._ask_aloud()
-            self.hop = -abs(math.sin(self.t * 6.5)) * 1.6 * self.s
-        if self.state == "air":
-            return self._fly(dt, world)
-        if not self._supported(world):
-            self.ledge = None
-            self.queue = [q for q in self.queue if q[0] == "sleep_after_drop"]
-            self.state, self.t = "air", 0.0
-            self.vx, self.vy = 0.0, 0.0
-            self.say("surprise", 0.7)
-            return
+        if self.doing == "held":
+            return self._send(dt * 1000)
+        if self.mode == "follow" and world.mouse_pressed and not self.touched:
+            if self.doing == "follow":      # any mouse button calls him off
+                self.set_mode("sit")
+            else:                           # busy, maybe with your click on a button
+                self.mode = "sit"
+        if not self.air:
+            idle = self.doing in ("roam", "sit", "follow", "focus")
+            if not self._supported():
+                self.do("fall", self.fall())
+            elif world.foods and (idle or self.doing == "nap"):
+                self.do("fetch", self.fetch())
+            elif self.touched and self.doing != "petted":
+                return                      # holds still under your finger
+            elif idle and not self.focus and world.user_idle > AWAY:
+                self.do("nap", self.nap())
+        if self.job is None:
+            self._carry_on()
+        else:
+            self._send(dt * 1000)
 
-        before = self.state
-        if self.state in ("walk", "run"):
-            self._step(dt, world, (24 if self.state == "walk" else 75) * self.s)
-        elif self.state == "chase":
-            self._chase(dt, world)
+    def free(self):
+        """True when he can be interrupted to tell you something."""
+        return not self.air and not self.touched and self.doing in ("roam", "sit", "follow", "focus")
 
-        if self.state != before:        # just turned, hopped or fell
-            return
-        if self.t >= self.dur:
-            if self.state == "crouch":
-                self.state, self.t = "air", 0.0
-                self.vx, self.vy = self.jump_v
-                self.ledge = None
-                return
-            self._next(world)
+    # ------------------------------------------------------------ pieces of behaviour
+    def at(self, move, ms):
+        loop, frames, _, total = self.moves[move]
+        ms = ms % total if loop else min(ms, total - 0.01)
+        for cell, length in frames:
+            ms -= length
+            if ms < 0:
+                return cell
+        return frames[-1][0]
 
-    def _supported(self, world):
+    def play(self, move, ms=None, each=None):
+        ms = self.moves[move][3] if ms is None else ms
+        t = 0.0
+        self.frame = self.at(move, 0)
+        while t < ms:
+            t += yield
+            self.frame = self.at(move, t)
+            if each:
+                each(min(1.0, t / ms), t)
+
+    def hold(self, move, going):
+        """Play a move for as long as going(milliseconds so far) is true."""
+        t = 0.0
+        self.frame = self.at(move, 0)
+        while going(t):
+            t += yield
+            self.frame = self.at(move, t)
+
+    def sit(self):
+        if self.base == "sleep":
+            self.base = "sit"
+            yield from self.play("uncurl")
+        if self.base == "loaf":
+            self.base = "sit"
+            yield from self.play("get_up", 1)
+        if self.base == "stand":
+            self.base = "sit"
+            yield from self.play("sit_down")
+
+    def stand(self):
+        if self.base == "sleep":
+            self.base = "sit"
+            yield from self.play("uncurl")
+        if self.base in ("loaf", "sit"):
+            self.base = "stand"
+            yield from self.play("get_up")
+
+    def loaf_down(self):
+        if self.base != "loaf":
+            yield from self.sit()
+            self.base = "loaf"
+            yield from self.play("lie_down")
+
+    def turn(self):
+        yield from self.play("turn_out")
+        self.dir = -self.dir
+        yield from self.play("turn_in")
+
+    def face(self, way):
+        yield from self.stand()
+        if way != self.dir:
+            yield from self.turn()
+
+    def _ledge(self):
+        return next((l for l in self.world.ledges if l.id == self.ledge), None)
+
+    def bounds(self):
+        ledge = self._ledge() if self.ledge is not None else None
+        if ledge:
+            return ledge.x0 + LEDGE_MARGIN * self.s, ledge.x1 - LEDGE_MARGIN * self.s
+        f = self.world.floor_at(self.x, self.y)
+        return f[0] + MARGIN * self.s, f[2] - MARGIN * self.s
+
+    def clamp(self, x):
+        lo, hi = self.bounds()
+        return max(lo, min(hi, x))
+
+    def _supported(self):
         if self.ledge is None:
-            floor_y = world.floor_at(self.x, self.y)[3]
-            if floor_y > self.y + 2:
+            floor = self.world.floor_at(self.x, self.y)[3]
+            if floor > self.y + 2:
                 return False
-            self.y = floor_y                # taskbar moved up
+            self.y = floor                  # the taskbar moved up
             return True
-        for l in world.ledges:
-            if l.id == self.ledge and l.x0 <= self.x <= l.x1 and abs(l.y - self.y) <= 3 * self.s:
-                self.y = l.y
-                return True
+        l = self._ledge()
+        if l and l.x0 <= self.x <= l.x1 and abs(l.y - self.y) <= 6 * self.s:
+            self.y = l.y
+            return True
         return False
 
-    def _step(self, dt, world, speed):
-        nx = self.x + self.dir * speed * dt
-        half = 14 * self.s
-        probe = nx + self.dir * half
+    def travel(self, gait, target):
+        """Move toward target() in the direction he faces. The distance covered picks the
+        frame, so his paws never slide."""
+        _, frames, stride, total = self.moves[gait]
+        stride *= self.s
+        speed = stride / total
+        done = t = 0.0
+        while True:
+            dt = yield
+            t += dt
+            left = (target() - self.x) * self.dir
+            if left <= 0.5:
+                return
+            warm = min(1.0, 0.35 + t / 380) if gait == "run" else 1.0
+            pace = 1.5 if self.world.busy else 1.0
+            step = min(left, speed * warm * pace * min(60.0, dt))
+            self.x += self.dir * step
+            done += step
+            self.frame = frames[int(done / stride * len(frames)) % len(frames)][0]
+
+    def go(self, gait, tx):
+        yield from self.stand()
+        tx = self.clamp(tx)
+        yield from self.face((tx > self.x) - (tx < self.x) or self.dir)
+        d = self.dir
+        stride = self.moves[gait][2] * self.s
+        end = self.clamp(self.x + d * max(1, round(abs(tx - self.x) / stride)) * stride)
+        if gait == "walk":
+            yield from self.play("step_off")
+        yield from self.travel(gait, lambda: end)
+        if gait == "run":
+            x1 = self.x
+
+            def slide(_, ms):
+                k = 1 - (1 - min(1.0, ms / 230)) ** 2
+                self.x = self.clamp(x1 + d * self.s * 17 * k)
+            yield from self.play("skid", each=slide)
+        elif gait == "walk":
+            yield from self.play("step_stop")
+
+    def leap(self, tx, ty, ledge, high=27):
+        """Jump from where he is to (tx, ty)."""
+        yield from self.play("crouch_jump")
+        self.air = True
+        x0, y0 = self.x, self.y
+        up = high * self.s + abs(ty - y0) / 2
+        long = 520 + abs(ty - y0) * 0.5
+        t = 0.0
+        while t < long:
+            p = t / long
+            self.x = x0 + (tx - x0) * p
+            self.y = y0 + (ty - y0) * p - 4 * up * p * (1 - p)
+            rising = (4 * up * (1 - 2 * p) - (ty - y0)) / (4 * up)
+            self.frame = self.at("rise" if rising > 0.38 else "apex" if rising > -0.3 else "fall", t % 140)
+            t += yield
+        self.x, self.y, self.ledge = tx, ty, ledge
+        self.air = False
+        yield from self.play("land")
+
+    def hop(self, dist=44, high=27):
+        yield from self.stand()
+        lo, hi = self.bounds()
+        if not lo <= self.x + self.dir * dist * self.s <= hi:
+            yield from self.turn()
+        yield from self.leap(self.clamp(self.x + self.dir * dist * self.s), self.y, self.ledge, high)
+
+    def perch(self):
+        """Jump up onto a window top within reach."""
+        s = self.s
+        options = [l for l in self.world.ledges
+                   if l.id != self.ledge and l.x1 - l.x0 >= 3 * LEDGE_MARGIN * s
+                   and l.x0 - 400 * s < self.x < l.x1 + 400 * s and abs(l.y - self.y) < 330 * s]
+        if not options:
+            return (yield from self.go("walk", self.rng.uniform(*self.bounds())))
+        l = self.rng.choice(options)
+        lo, hi = l.x0 + LEDGE_MARGIN * s, l.x1 - LEDGE_MARGIN * s
+        tx = max(lo, min(hi, self.x + self.rng.uniform(-60, 60) * s))
+        if abs(tx - self.x) > 150 * s:          # get closer first
+            yield from self.go("trot", tx - (100 * s if tx > self.x else -100 * s))
+        yield from self.face(1 if tx >= self.x else -1)
+        l = next((n for n in self.world.ledges if n.id == l.id), None)
+        if l and l.x0 <= tx <= l.x1:
+            yield from self.leap(tx, l.y, l.id, 40)
+
+    def jump_down(self):
+        yield from self.stand()
         if self.ledge is None:
-            if not world.has_floor(probe):
-                self.face(-self.dir)
-                return
-            f = world.floor_at(probe, self.y)
-            if f[3] < self.y - 2:           # next screen's floor is higher: hop up
-                self.jump_v = self._aim(probe + self.dir * half, f[3])
-                self.queue.insert(0, (self.state, None))
-                self._enter("crouch")
-                return
-        else:
-            l = next((l for l in world.ledges if l.id == self.ledge), None)
-            if l and not (l.x0 + half / 2 <= nx <= l.x1 - half / 2):
-                if self.state == "chase":           # follow the cursor down
-                    self.queue = [("chase", self.dur)]
-                    self._drop()
-                elif self.rng.random() < 0.35:
-                    self.queue = []
-                    self._drop()
-                else:
-                    self.face(-self.dir)
-                return
-        self.x = nx
-
-    def _chase(self, dt, world):
-        cx, cy = world.cursor
-        dx = cx - self.x
-        near = 34 * self.s                  # stop beside the cursor, never under it
-        if not self.chase_enabled or world.mouse_down:
-            self.chase_cooldown = 20
-            return self._enter("idle")
-        want = 1 if dx > 0 else -1
-        if abs(dx) > 8 * self.s and want != self.dir:
-            self.face(want)
             return
-        if abs(dx) > near:
-            self._step(dt, world, 68 * self.s)
-        else:
-            above = self.y - cy
-            if 30 * self.s < above < 200 * self.s:
-                self.jump_v = (0.0, -math.sqrt(2 * self.gravity * min(above, 90 * self.s)))
-                self.say("note", 0.8)
-                self.chase_cooldown = 30
-                self.queue = [("idle", 2.0)]
-                self._enter("crouch")
-            else:
-                self.say("heart")
-                self.chase_cooldown = 30
-                self.queue = []
-                self._enter("idle", 2.5)
-            return
-        if self.t >= self.dur:
-            self.chase_cooldown = 30
+        floor = self.world.floor_at(self.x, self.y)
+        tx = max(floor[0] + MARGIN * self.s, min(floor[2] - MARGIN * self.s, self.x + self.dir * 60 * self.s))
+        yield from self.leap(tx, floor[3], None, 12)
 
-    # ------------------------------------------------------------ crow
-    def call_crow(self, world):
-        """A crow arrives now. He drops everything and cowers."""
-        if self.crow or self.state in ("taken", "held"):
-            return
-        if self.fetching:
-            self.after_crow = self.resume
-        else:
-            self.after_crow = "follow" if self.follow else ("sit" if self.stay else "roam")
-        self.follow = self.stay = self.fetching = self.touched = False
-        self.queue, self.petting = [], 0.0
-        self.crow = Crow(world, self, self.rng)
-        if self.state not in ("air", "crouch"):
-            self.state, self.t = "scared", 0.0
-        self.events.append("caw")
-        self.say("surprise", 2.0)
-
-    def cancel_crow(self, world):
-        """Visit called off (something covered the screen). He's safe."""
-        if not self.crow or self.state == "taken":
-            return
-        if self.crow.carrying:
-            self.dropped()
-        self._crow_over(world)
-
-    def snatched(self):
-        self.grabbed_at = (self.x, self.y)
-        self.state, self.t = "carried", 0.0
-        self.ledge, self.queue = None, []
-        self.say("surprise", 2.0)
-
-    def dropped(self):
-        self.state, self.t = "air", 0.0
-        self.vx = self.vy = 0.0
-        self.ledge, self.ignore, self.queue = None, None, []
-
-    def rescue(self):
-        """Called back after being taken (or on a fresh start): the crow is forgotten."""
-        self.crow = None
-        self.crow_wait = self.rng.uniform(*CROW_GAP)
-        self.follow = self.stay = self.fetching = False
-        self.energy, self.queue = 1.0, []
-        self.state, self.t = "air", 0.0
-
-    def _crow_over(self, world):
-        self.crow = None
-        self.crow_wait = self.rng.uniform(*CROW_GAP)
-        if self.state == "scared":
-            self.state, self.t = "idle", 0.0
-        self.set_mode(self.after_crow, world)
-        self.say("heart", 2.0)
-
-    def _crow_update(self, dt, world):
-        """True while a crow is deciding what happens to him."""
-        if self.crow is None:
-            if (self.crows and not self.calm and self.state != "held"
-                    and world.user_idle < 45):      # only when you're there to defend him
-                self.crow_wait -= dt
-                if self.crow_wait <= 0:
-                    self.call_crow(world)
-                    return self.crow is not None
-            return False
-        self.t += dt
-        world.foods.clear()
-        self.hop = 0.0
-        crow = self.crow
-        crow.update(dt, world, self)
-        if crow.state == "gone":
-            if crow.carrying or self.state == "carried":
-                self.state, self.crow = "taken", None
-                self.events.append("taken")
-            else:
-                self._crow_over(world)
-            return True
-        if self.state in ("carried", "held"):
-            return True
-        if self.state == "air":
-            self._fly(dt, world)
-            return True
-        if self.state != "scared":          # landed, or was just put down
-            self.state, self.t, self.queue = "scared", 0.0, []
-        if not self._supported(world):
-            self.ledge, self.state = None, "air"
-            self.vx = self.vy = 0.0
-            return True
-        if abs(crow.x - self.x) > 6 * self.s:
-            self.dir = 1 if crow.x > self.x else -1
-        self.hop = -abs(math.sin(self.t * 23)) * 0.8 * self.s      # trembling
-        if self.emote_t <= 0 and int(self.t * 2) % 3 == 0:
-            self.say("surprise", 0.6)
-        return True
-
-    # ------------------------------------------------------------ food
-    def _nearest_food(self, world):
-        foods = [f for f in world.foods if f.bites > 0]
-        return min(foods, key=lambda f: abs(f.x - self.x), default=None)
-
-    def _food_update(self, dt, world):
-        """True when food is handling this frame."""
-        food = self._nearest_food(world)
-        busy = self.state in ("held", "air", "crouch", "land", "fetch", "eat", "chew")
-        if self.fetching and not busy and self.state not in ("stand_up", "turn"):
-            self.fetching = False           # someone redirected him; reconsider below
-        if food and not self.fetching and self.state not in ("held", "air", "crouch", "land", "chew"):
-            self._start_fetch()
-        if self.state == "chew":
-            return False
-        if self.state in ("fetch", "eat"):
-            if food is None:
-                self._finish_food(world)
-                return True
-            if not self.touched:
-                self._go_eat(dt, world, food)
-            return True
-        return False
-
-    def _start_fetch(self):
-        self.resume = "follow" if self.follow else ("sit" if self.stay else "roam")
-        self.fetching, self.follow, self.stay = True, False, False
-        self.say("surprise", 0.9)
-        self.hunger = max(0.0, self.hunger - 0.2)
-        was_resting = self.resting
-        self.queue = [("fetch", None)]
-        if self.ledge is not None:
-            self._drop()                    # hop off the window first
-        elif was_resting:
-            self._enter("stand_up")
-        else:
-            self.queue = []
-            self._enter("fetch")
-        self.on_ground = self.ledge is None and self.state != "air"
-
-    def _finish_food(self, world):
-        """Nothing left to eat: swallow, look pleased, then go back to what he was doing."""
-        if self.state == "eat":
-            self.fetching = False
-            self.say("heart", 1.6)
-            self._reset_hunger()
-            self.ask_count, self.ask_cooldown = 0, 20.0
-            self._enter("chew")
-        else:
-            self._resume(world)
-
-    def _ask_aloud(self):
-        options = [p for p in ASK_PHRASES if p != self.said]
-        self.said, self.said_at = self.rng.choice(options), self.clock
-        self.events.append("peep")
-
-    def speaking(self):
-        """(words, seconds since he started saying them) while he is calling out, else None."""
-        age = self.clock - self.said_at
-        if self.state == "beg" and age < PEEP_SHOWN:
-            return self.said, age
-        return None
-
-    def _reset_hunger(self):
-        """Fed (or given up): the next ask comes after a new random wait of 2.5 to 12 minutes."""
-        self.hunger = 0.0
-        self.hunger_secs = self.rng.uniform(150, 720)
-
-    def _resume(self, world):
-        self.fetching = False
-        mode = self.resume
-        self.state, self.t = "idle", 0.0
-        self.set_mode(mode, world)
-
-    def _go_eat(self, dt, world, food):
+    def pounce(self, mx):
+        """Creep up, wiggle, spring."""
         s = self.s
-        want = 1 if food.x >= self.x else -1
-        stand_x = food.x - want * EAT_REACH * s
-        area = world.floor_at(food.x, food.floor_y)
-        same_row = abs(self.y - food.floor_y) < 2 and area[0] <= self.x <= area[2]
-        dx = stand_x - self.x
-        if self.state == "eat":
-            if self.dir != want:
-                self.state, self.t = "fetch", 0.0
-            else:
-                self._peck(food)
-                return
-        if same_row and self.ledge is None:
-            self.on_ground = True
-            if abs(dx) > 2.5 * s:
-                speed = min(115 * s, 40 * s + abs(dx) * 3)
-                step = min(abs(dx), speed * dt)
-                self.x += (1 if dx > 0 else -1) * step
-                self.moving = 0.08
-                if (1 if dx > 0 else -1) != self.dir:
-                    return self.face(1 if dx > 0 else -1) and None
-                self._travel_fx(step, step / dt if dt else 0.0, dt)
-                return
-            if self.dir != want:
-                self.face(want)
-                return
-            if food.landed:
-                self.state, self.t, self.eat_frame = "eat", 0.0, -1
-                self._peck(food)
-            return
-        # different level or screen: fly there
-        x, self.vx = self._spring(self.x, self.vx, stand_x, dt)
-        y, self.vy = self._spring(self.y, self.vy, food.floor_y, dt)
-        self.x, step = x, math.hypot(x - self.x, y - self.y)
-        prev = self.y
-        self.y = min(y, food.floor_y)
-        self.on_ground = food.floor_y - self.y < 2 * s and abs(self.x - stand_x) < 6 * s
-        if self.on_ground:
-            self.y, self.vy = food.floor_y, 0.0
-        self.moving = 0.08 if step / dt > 12 * s else self.moving
-        if abs(food.x - self.x) > 8 * s:
-            self.dir = 1 if food.x > self.x else -1
-        speed = step / dt if dt else 0.0
-        self._travel_fx(step, speed, dt)
+        d = 1 if mx >= self.x else -1
+        if abs(mx - self.x) > 75 * s:
+            yield from self.go("prowl", mx - d * 56 * s)
+        yield from self.face(1 if mx >= self.x else -1)
+        d = self.dir
+        yield from self.play("wiggle", self.moves["wiggle"][3] * 3)
+        x0, y0 = self.x, self.y
+        reach = max(8.0, min(42.0, abs(mx - x0) / s - 14))
+        self.air = True
 
-    def _peck(self, food):
-        """Eat one bite each time his head hits the ground."""
-        frame = int(self.t * FPS["eat"]) % 8
-        if frame in (2, 4, 6) and frame != self.eat_frame and food.landed:
+        def spring(_, ms):
+            q = max(0.0, min(1.0, (ms - 30) / 300))
+            self.x = self.clamp(x0 + d * s * reach * q)
+            self.y = y0 - s * 9 * math.sin(math.pi * q)
+        yield from self.play("pounce", each=spring)
+        self.y, self.air = y0, False
+        yield from self.play("idle", 900)
+
+    # ------------------------------------------------------------ whole behaviours
+    def greet(self):
+        yield from self.fall()
+        self.events.append(("sound", "hello"))
+        yield from self.play("hello")
+
+    def roam(self):
+        r = self.rng.random()
+        lo, hi = self.bounds()
+        if self.world.memory_full and self.clock - self.tired_at > 600:
+            yield from self.tired()
+        elif self.ledge is not None and r < 0.2:
+            yield from self.jump_down()
+        elif r < 0.36:
+            yield from self.go("walk", self.rng.uniform(lo, hi))
+        elif r < 0.46:
+            yield from self.go("trot", self.rng.uniform(lo, hi))
+        elif r < 0.54:
+            far = hi - 40 * self.s if self.x < (lo + hi) / 2 else lo + 40 * self.s
+            yield from self.go("run" if self.ledge is None else "walk", far)
+        elif r < 0.60:
+            yield from self.hop()
+        elif r < 0.68:
+            yield from self.perch()
+        elif r < 0.80:
+            yield from self.sit()
+            yield from self.play("sit", self.rng.uniform(3000, 6500))
+            if self.rng.random() < 0.5:
+                yield from self.play("wash")
+        elif r < 0.86:
+            yield from self.stand()
+            yield from self.play("stretch")
+        elif r < 0.93:
+            yield from self.loaf_down()
+            yield from self.play("loaf", 5000)
+        else:
+            yield from self.stand()
+            yield from self.play("idle", 2600)
+        if self.base == "stand":
+            yield from self.play("idle", self.rng.uniform(500, 2300))
+
+    def sit_still(self):
+        yield from self.sit()
+        yield from self.hold("sit", lambda t: True)
+
+    def rest(self):
+        yield from self.loaf_down()
+        yield from self.hold("loaf", lambda t: True)
+
+    def chase(self):
+        """Follow your mouse. He can't fly: out of reach, he watches it or jumps at it."""
+        s = self.s
+        still, pounced = 0.0, False
+        while True:
+            mx, my = self.world.cursor
+            lo, hi = self.bounds()
+            if self.ledge is not None and not lo - 60 * s <= mx <= hi + 60 * s:
+                yield from self.jump_down()
+                continue
+            way = 1 if mx >= self.x else -1
+            goal = lambda: self.clamp(self.world.cursor[0] - way * 45 * s)
+            if abs(mx - self.x) > 90 * s and abs(goal() - self.x) > 8 * s:
+                far = abs(goal() - self.x)
+                gait = "run" if far > 500 else "trot" if far > 200 else "walk"
+                yield from self.face(way)
+
+                def target():               # stop short if he should be going faster
+                    left = abs(goal() - self.x)
+                    faster = (gait == "walk" and left > 300) or (gait == "trot" and left > 650)
+                    return self.x if faster else goal()
+                yield from self.travel(gait, target)
+                still, pounced = 0.0, False
+                continue
+            if way != self.dir and abs(mx - self.x) > 16 * s:
+                yield from self.face(way)
+            yield from self.sit()
+            t, spot = 0.0, self.world.cursor
+            while True:                     # sit and watch it
+                dt = yield
+                t += dt
+                still += dt
+                self.frame = self.at("sit", t)
+                cx, cy = self.world.cursor
+                if math.hypot(cx - spot[0], cy - spot[1]) > 12:
+                    spot, still, pounced = (cx, cy), 0.0, False
+                if abs(cx - self.x) > 90 * s or ((cx - self.x) * self.dir < -16 * s):
+                    break
+                high = (self.y - cy) / s
+                if still > 2400 and not pounced:
+                    pounced = True
+                    if high > 100:          # out of reach: jump at it
+                        yield from self.stand()
+                        yield from self.leap(self.clamp(self.x + self.dir * 10 * s), self.y,
+                                             self.ledge, min(high - 40, 90))
+                    else:
+                        yield from self.pounce(cx)
+                    break
+
+    def nap(self):
+        """You have gone: he loafs, then sleeps, and wakes when you are back."""
+        away = lambda t: self.world.user_idle >= BACK
+        yield from self.loaf_down()
+        yield from self.hold("loaf", lambda t: t < 60000 and away(t))
+        if away(0):
+            self.base = "sleep"
+            yield from self.play("curl_up")
+            yield from self.hold("sleep", away)
+            self.base = "sit"
+            yield from self.play("uncurl")
+            self.events.append(("sound", "yawn"))
+            yield from self.play("yawn")
+        yield from self.stand()
+        yield from self.play("stretch")
+
+    def fetch(self):
+        """A treat: go and eat it."""
+        s = self.s
+        yield from self.stand()
+        yield from self.jump_down()
+        foods = [f for f in self.world.foods if f.bites > 0]
+        if not foods:
+            return
+        food = min(foods, key=lambda f: abs(f.x - self.x))
+        way = 1 if food.x >= self.x else -1
+        spot = food.x - way * REACH * s
+        if abs(spot - self.x) > 4:
+            yield from self.face(1 if spot > self.x else -1)
+            yield from self.travel("run" if abs(spot - self.x) > 350 else "trot", lambda: spot)
+        yield from self.face(way)
+        yield from self.hold("idle", lambda t: not food.landed)
+        self.events.append(("loop", "munch"))
+        while food.bites > 0:
+            yield from self.play("eat_0")
             food.bites -= 1
-        self.eat_frame = frame
+        self.events.append(("hush",))
+        yield from self.play("idle", 900)
 
-    def _travel_fx(self, step, speed, dt):
-        s = self.s
-        if self.on_ground:              # legs keep pace with the ground covered
-            if self.moving:
-                self.stride += max(min(step / (7 * s), 22 * dt), 8 * dt)
-                self.hop = -abs(math.sin(self.stride * math.pi / 3)) * 2.5 * s
-        else:                           # flaps harder when hurrying
-            self.flap += dt * min(11 + speed / (70 * s), 22)
-            self.hop = math.sin(self.flap * math.pi / 2) * 1.8 * s
+    def petted(self):
+        yield from self.sit()
+        self.events.append(("loop", "purr"))
+        t = 0.0
+        while self.petting > 0:
+            dt = yield
+            t += dt
+            self.petting -= dt
+            self.frame = self.at("petted", t)
+        self.events.append(("hush",))
+        yield from self.play("sit", 600)
 
-    def _gap(self, world):
-        """Distance from the middle of his body to the cursor."""
-        return math.hypot(world.cursor[0] - self.x, world.cursor[1] - (self.y - 18 * self.s))
+    def fall(self):
+        """Drop to whatever is below and land on his feet."""
+        self.air, self.base, self.ledge = True, "stand", None
+        y0, t = self.y, 0.0
+        while True:
+            self.frame = self.at("fall", t % 140)
+            t += yield
+            y = y0 + (0.0011 * t * t / 2 + 0.02 * t) * self.s
+            under = [l for l in self.world.ledges if l.x0 <= self.x <= l.x1 and self.y < l.y <= y]
+            floor = self.world.floor_at(self.x, self.y)[3]
+            if under:
+                top = min(under, key=lambda l: l.y)
+                self.y, self.ledge = top.y, top.id
+                break
+            if y >= floor:
+                self.y = floor
+                break
+            self.y = y
+        self.air = False
+        yield from self.play("land")
+        yield from self.play("idle", 700)
 
-    def _track(self, dt, world):
-        """Chase the cursor like a keen chick: off at once, with momentum, then settle."""
-        s = self.s
-        cx, cy = world.cursor
-        reach = FOLLOW_REACH * s
-        area = world.floor_at(cx, cy)
-        floor = area[3]
-        low = abs(cy - (floor - 18 * s)) <= reach * 0.85    # reachable on foot
+    def held(self):
+        self.air, self.base, self.ledge = True, "stand", None
+        yield from self.hold("held", lambda t: True)
 
-        # Where he'd like to be: just beside the cursor, on whichever side he's on.
-        side = 1 if cx >= self.x else -1
-        tx = cx - side * 26 * s
-        ty = floor if low else min(max(cy + 18 * s, area[1] + 36 * s), floor)
-        tx = max(area[0] + 12 * s, min(area[2] - 12 * s, tx))
+    def tired(self):
+        yield from self.stand()
+        self.tired_at = self.clock
+        self.bubble = (MEMORY_FULL, ())
+        yield from self.play("tired", 5200)
+        self.bubble = None
 
-        close = self._gap(world) <= reach and (self.on_ground or not low)
-        if close:                       # near enough: brake softly and let him be touched
-            brake = math.exp(-22 * dt)
-            self.vx *= brake
-            self.vy *= brake
-            if math.hypot(self.vx, self.vy) < 12 * s:
-                self.vx = self.vy = 0.0
-            x, y = self.x + self.vx * dt, self.y + self.vy * dt
-        else:                           # critically damped spring: quick, no wobble
-            x, self.vx = self._spring(self.x, self.vx, tx, dt)
-            y, self.vy = self._spring(self.y, self.vy, ty, dt)
-        x = max(area[0] + 12 * s, min(area[2] - 12 * s, x))
-        y = min(max(y, area[1] + 36 * s), floor)
+    def _nudging(self, words):
+        yield from self.sit()
+        self.events.append(("sound", "soft"))
 
-        was_on_ground = self.on_ground
-        self.on_ground = ty >= floor and floor - y < 2 * s
-        if self.on_ground:
-            y, self.vy = floor, 0.0
-            if not was_on_ground:
-                self.landed = 0.12
+        def speak(_, ms):
+            if ms > 420:
+                self.bubble = (words, ())
+        yield from self.play("nudge", each=speak)
+        yield from self.play("sit", 4000)
+        self.bubble = None
 
-        step = math.hypot(x - self.x, y - self.y)
-        speed = step / dt if dt else 0.0
-        if speed > 12 * s:
-            self.moving = 0.08
-        heading = self.vx if abs(self.vx) > 40 * s else (0 if self.moving else cx - x)
-        if abs(heading) > 8 * s and (1 if heading > 0 else -1) != self.dir:
-            self.dir = 1 if heading > 0 else -1
-            self.turned = 0.07
+    def _cheering(self, words):
+        yield from self.stand()
+        self.events.append(("sound", "hello"))
+        self.bubble = (words, ())
+        yield from self.play("hello")
+        yield from self.play("idle", 3500)
+        self.bubble = None
+
+    def _asking(self, words, on_yes, angry):
+        yield from self.stand()
+        if angry:
+            self.events.append(("sound", "angry"))
+            yield from self.play("angry")
+            self.base = "sit"
+        else:
+            yield from self.sit()
+        self.bubble = (words, (("Yes, eat it", on_yes), ("Not now", self.not_now)))
+        yield from self.play("grumpy" if angry else "sit", ASK_WAIT)
+        self.bubble = None
+
+    def _eating(self):
+        """Two quick mouthfuls, about 2 seconds. The cleaning carries on behind him."""
+        yield from self.stand()
+        area = self.world.floor_at(self.x, self.y)
+        if not area[0] <= self.x + 45 * self.s * self.dir <= area[2]:
+            yield from self.turn()
+        self.events.append(("loop", "munch"))
+        yield from self.play("eat")
+        yield from self.play("eat_1")       # the pile is nearly gone
+        self.events.append(("hush",))
+
+    # ------------------------------------------------------------ asked of him
+    def nudge(self, words):
+        self.do("nudge", self._nudging(words))
+
+    def cheer(self, words):
+        self.do("cheer", self._cheering(words))
+
+    def ask(self, words, on_yes, angry=False):
+        self.do("ask", self._asking(words, on_yes, angry))
+
+    def not_now(self):
+        self.do("answered", self.play("sit", 1500))
+
+    def eat_junk(self):
+        self.do("eat", self._eating())
+
+    def set_focus(self, on):
+        self.focus = on
+        if not self.air:
+            self._carry_on()
+
+    def set_mode(self, mode):
+        self.mode = mode
+        if self.air:
+            return                          # he does it once he has landed
+        if mode == "roam":
+            self.do("roam", self.go("walk", self.rng.uniform(*self.bounds())))
+        elif mode == "sit":
+            self.do("sit", self.sit_still())
+        else:
+            self.do("follow", self.chase())
+
+    def tapped(self, taps):
+        """One tap: sit and stay. Two: roam. Three: follow the mouse."""
+        self.set_mode({1: "sit", 2: "roam", 3: "follow"}[taps])
+
+    def stroke(self):
+        """His head is being rubbed."""
+        if self.air or self.doing in ("fetch", "eat", "ask"):
+            return
+        self.petting = 1100.0
+        if self.doing != "petted":
+            self.do("petted", self.petted())
+
+    def grab(self):
+        if self.doing != "held":
+            self.do("held", self.held())
+
+    def drag_to(self, x, y):
         self.x, self.y = x, y
 
-        self._travel_fx(step, speed, dt)
+    def release(self):
+        area = self.world.floor_at(self.x, self.y)
+        self.x = max(area[0] + 30 * self.s, min(area[2] - 30 * self.s, self.x))
+        self.do("fall", self.fall())
 
-    @staticmethod
-    def _spring(pos, vel, target, dt):
-        w = FOLLOW_SPRING
-        off = pos - target
-        push = (vel + w * off) * dt
-        decay = math.exp(-w * dt)
-        return target + (off + push) * decay, (vel - w * push) * decay
-
-    def _fly(self, dt, world):
-        prev_y = self.y
-        self.vy += self.gravity * dt
-        if self.vy > 150 * self.s:          # flapping slows the fall
-            self.vy = 150 * self.s
-        self.vx *= max(0.0, 1 - 0.5 * dt)
-        self.x += self.vx * dt
-        self.y += self.vy * dt
-
-        lo = min(f[0] for f in world.floors) + 12 * self.s
-        hi = max(f[2] for f in world.floors) - 12 * self.s
-        if not lo <= self.x <= hi:
-            self.x = max(lo, min(hi, self.x))
-            self.vx = -self.vx * 0.5
-            self.dir = -self.dir
-        floor = world.floor_at(self.x, self.y)
-        ceiling = floor[1] + 36 * self.s
-        if self.y < ceiling:
-            self.y, self.vy = ceiling, max(self.vy, 0.0)
-
-        if self.vy < 0:
-            return
-        for l in sorted(world.ledges, key=lambda l: l.y):
-            if l.id != self.ignore and l.x0 <= self.x <= l.x1 and prev_y <= l.y <= self.y:
-                return self._land(l.y, l.id)
-        if self.y >= floor[3]:
-            self._land(floor[3], None)
-
-    def _land(self, y, ledge):
-        self.y, self.ledge, self.ignore = y, ledge, None
-        pending = self.queue
-        self._enter("land")
-        if pending and pending[0][0] == "sleep_after_drop":
-            if ledge is None:
-                pending = [("sit_down", None), ("sit", 2.0), ("sleep", None)]
-            else:                           # landed on another window: drop again
-                self.queue = pending
-                return self._drop()
-        self.queue = pending
-
-    # ------------------------------------------------------------ drawing
-    def pose(self):
-        """(animation name, frame index, squash width 0..1)."""
-        s, t = self.state, self.t
-        if s == "carried":
-            return "jump", (1, 2, 5, 4)[int(self.clock * 14 + t * 14) % 4], 1.0
-        if s in ("scared", "taken"):
-            return "idle", 0, 0.9 if int(t * 16) % 2 else 1.0
-        if s == "beg":
-            return "peep", int(t * FPS["peep"]) % 4, 1.0
-        if s == "eat":
-            return "eat", int(t * FPS["eat"]) % 8, 1.0
-        if s == "chew":
-            return "eat", 7, 1.0
-        if s == "fetch":
-            if not self.on_ground:
-                return "fly", int(self.flap) % 4, 1.0
-            if self.moving:
-                return "run", int(self.stride) % 6, 0.7 if self.turned else 1.0
-            return "eat", 0, 1.0            # waiting for it to land, watching
-        if s == "follow":
-            width = 0.7 if self.turned else 1.0
-            if not self.on_ground:
-                return "fly", int(self.flap) % 4, width
-            if self.landed:
-                return "jump", 6, 1.0
-            if self.moving:
-                return "run", int(self.stride) % 6, width
-            if self.petting:
-                return "stretch", 4, 1.0
-            beat = self.clock % 3.5         # standing: breathe and blink
-            return "idle", 5 if beat > 3.35 else BREATH[int(self.clock * FPS["idle"]) % 8], 1.0
-        if self.petting and s not in ("air", "held", "crouch", "land"):
-            if s == "sleep":
-                return "sleep", int(self.clock * FPS["sleep"]) % 6, 1.0
-            if self.resting:
-                return "sit", 5, 1.0        # eyes closed
-            return "stretch", 4, 1.0        # standing, eyes closed
-        if s in ("walk", "run", "play", "sleep"):
-            return s, int(t * FPS[s]) % (6 if s != "play" else 8), 1.0
-        if s == "chase":
-            return "run", int(t * FPS["run"]) % 6, 1.0
-        if s == "stretch":
-            return s, min(7, int(t * FPS[s])), 1.0
-        if s == "sit_down":
-            return "sit", min(2, int(t * FPS["sit"])), 1.0
-        if s == "stand_up":
-            return "sit", max(0, 2 - int(t * FPS["sit"])), 1.0
-        if s == "sit":
-            beat = t % 4.0
-            return "sit", 5 if beat > 3.8 else (4 if int(t * 1.5) % 2 else 3), 1.0
-        if s == "crouch":
-            return "jump", 0, 1.0
-        if s == "land":
-            return "jump", 6 if t < LAND_TIME * 0.65 else 7, 1.0
-        if s == "air":
-            if self.vy < -140 * self.s:
-                return "jump", 1, 1.0
-            if self.vy < 60 * self.s:
-                return "jump", 3 if abs(self.vy) < 40 * self.s else 2, 1.0
-            return "jump", (4, 5)[int(t * 10) % 2], 1.0
-        if s == "held":
-            return "jump", (1, 2, 5, 4)[int(t * 9) % 4], 1.0
-        if s == "turn":
-            return "idle", 0, 0.55 if abs(t / TURN_TIME - 0.5) < 0.3 else 0.8
-        # idle, with irregular blinking
-        if self.clock >= self.blink_at:
-            if self.clock - self.blink_at > 0.22:
-                self.blink_at = self.clock + self.rng.uniform(1.5, 4.5)
-            else:
-                return "idle", 5 if 0.06 < self.clock - self.blink_at < 0.16 else 4, 1.0
-        return "idle", BREATH[int(t * FPS["idle"]) % len(BREATH)], 1.0
+    def gaze(self):
+        """(left/right, up/down) for his eyes to look at the mouse, or None."""
+        if self.frame not in self.eyes:
+            return None
+        cx, cy = self.world.cursor
+        mx = (cx - self.x) / self.s * self.dir - 13     # in his own facing
+        my = (self.y - cy) / self.s - 32                # up is positive
+        if not 9 < math.hypot(mx, my) < 420:
+            return None
+        return (mx > 12) - (mx < -12), (my < -12) - (my > 16)

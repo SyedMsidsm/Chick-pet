@@ -570,6 +570,11 @@ PROPS = {
     "star": ([".Y.", "YYY", ".Y."], {"Y": "gold"}, "gold_dk"),
     "puff": ([".PP.", "PPPP", ".PP."], {"P": "w_mid"}, "w_dk"),
     "lines": (["R..", ".R.", "..."], {"R": "o_dk"}, None),
+    # treats that drop from the top of the screen
+    "fish": (["...BBBB.....", ".BBBBBBB...B", "BEBBBBBBB.BB", "BBBBBBBBBBBB", "BWWWWWWBB.BB", ".WWWWWWW...B", "...WWWW....."],
+             {"B": "blue", "E": "eye", "W": "paper"}, "line"),
+    "biscuit": (["..YYYYY..", ".YFFFFFY.", "YFDFFFDFY", "YFFFFFFFY", "YFFFDFFFY", ".YDFFFDY.", "..YYYYY.."],
+                {"Y": "gold_dk", "F": "gold", "D": "o_dk"}, "line"),
 }
 
 
