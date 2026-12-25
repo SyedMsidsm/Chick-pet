@@ -20,10 +20,12 @@ AWAY = 180                  # seconds without keyboard or mouse before he lies d
 BACK = 5                    # and you are back when you touched one this recently
 ASK_WAIT = 120              # seconds a question stays above him
 EATING = 1920               # milliseconds of munching: two mouthfuls
+BED_EVERY = (20 * 60, 40 * 60)      # seconds between his naps in the bed
+BED_SLEEP = (3 * 60, 8 * 60)        # and how long one lasts
 FOCUS_MINUTES = 25
 MEMORY_FULL = "Phew. Memory is almost full."
 NUDGES = ("Time for some water?", "Short break? Rest your eyes.")
-DEFAULTS = {"sounds": True, "autostart": True, "limit_gb": 3, "nudge_minutes": 30, "alarm_day": ""}
+DEFAULTS = {"sounds": True, "autostart": True, "limit_gb": 3, "nudge_minutes": 30, "alarm_day": "", "bed": True}
 
 
 class Food:
@@ -67,6 +69,7 @@ class World:
         self.user_idle = user_idle      # seconds since last keyboard/mouse input
         self.mouse_pressed = False      # any mouse button went down just now
         self.foods = []
+        self.bed = None                 # x of his bed's middle, on the first screen
         self.busy = False               # the processor is working hard
         self.memory_full = False
 
@@ -194,6 +197,8 @@ class Cat:
         self.bubble = None                  # (words, ()), gone when the behaviour ends
         self.question = None                # (words, buttons): stays until answered
         self.unasked, self.question_left = None, 0.0
+        self.in_bed = False
+        self.bed_next = self.rng.uniform(*BED_EVERY)
         self.events = []                    # ("sound", name), ("loop", name) or ("hush",)
         self.clock, self.petting, self.tired_at = 0.0, 0.0, -1e9
         self.doing, self.job = "", None
@@ -203,7 +208,7 @@ class Cat:
     def do(self, name, job):
         self._put_question()                # interrupted before he asked: ask now
         self.doing, self.job = name, job
-        self.bubble, self.air = None, False
+        self.bubble, self.air, self.in_bed = None, False, False
         self.events.append(("hush",))
         self._send(None)
 
@@ -221,8 +226,14 @@ class Cat:
             self.do("sit", self.sit_still())
         elif self.mode == "follow":
             self.do("follow", self.chase())
+        elif self._bed_here() and self.clock >= self.bed_next:
+            self.do("bed", self.bedtime())
         else:
             self.do("roam", self.roam())
+
+    def _bed_here(self):
+        """True when his bed is on the screen he is on: he can't walk to another one."""
+        return self.world.bed is not None and self.world.floor_at(self.x, self.y) == self.world.floors[0]
 
     def update(self, dt, world):
         self.world = world
@@ -245,7 +256,7 @@ class Cat:
             idle = self.doing in ("roam", "sit", "follow", "focus")
             if not self._supported():
                 self.do("fall", self.fall())
-            elif world.foods and (idle or self.doing == "nap"):
+            elif world.foods and (idle or self.doing in ("nap", "bed")):
                 self.do("fetch", self.fetch())
             elif self.touched and self.doing != "petted":
                 return                      # holds still under your finger
@@ -262,7 +273,7 @@ class Cat:
     def free(self):
         """True when he can be interrupted to tell you something."""
         return (not self.air and not self.touched and not self.question
-                and self.doing in ("roam", "sit", "follow", "focus"))
+                and self.doing in ("roam", "sit", "follow", "focus", "bed"))    # a reminder wakes him
 
     # ------------------------------------------------------------ pieces of behaviour
     def at(self, move, ms):
@@ -566,21 +577,71 @@ class Cat:
                         yield from self.pounce(cx)
                     break
 
-    def nap(self):
-        """You have gone: he loafs, then sleeps, and wakes when you are back."""
-        away = lambda t: self.world.user_idle >= BACK
+    def curl_up(self):
         yield from self.loaf_down()
-        yield from self.hold("loaf", lambda t: t < 60000 and away(t))
-        if away(0):
-            self.base = "sleep"
-            yield from self.play("curl_up")
+        self.base = "sleep"
+        yield from self.play("curl_up")
+
+    def to_bed(self):
+        """Walk to the bed, hop in and curl up."""
+        yield from self.stand()
+        yield from self.jump_down()
+        spot = self.world.bed
+        if abs(spot - self.x) > 4:
+            yield from self.face(1 if spot > self.x else -1)
+            yield from self.travel("trot" if abs(spot - self.x) > 500 else "walk", lambda: spot)
+        yield from self.face(1)             # his Z's are letters, so never mirrored
+        yield from self.leap(spot, self.y, None, 14)
+        self.in_bed = True
+        yield from self.curl_up()
+
+    def flop(self):
+        """You dropped him over his bed: he lands in it with a soft thump and curls up."""
+        spot = self.world.bed
+        yield from self.drop(spot)
+        if self.ledge is None:              # no window top caught him
+            self.events.append(("sound", "flump"))
+            self.x, self.in_bed = spot, True
+        yield from self.play("land")
+        if self.in_bed:
+            yield from self.face(1)
+            yield from self.curl_up()
+
+    def bedtime(self, dropped=False):
+        length = self.rng.uniform(*BED_SLEEP)
+        self.bed_next = self.clock + length + self.rng.uniform(*BED_EVERY)   # also if you wake him
+        yield from (self.flop() if dropped else self.to_bed())
+        if not self.in_bed:
+            return
+        until = self.clock + length
+        yield from self.hold("sleep", lambda t: self.clock < until or self.world.user_idle > AWAY)
+        yield from self.stretch_out()
+
+    def stretch_out(self):
+        """Awake. Out of the bed first: in the corner the screen edge would cut him off."""
+        yield from self.stand()
+        if self.in_bed:
+            self.in_bed = False
+            yield from self.hop(60)
+        yield from self.play("stretch")
+
+    def nap(self):
+        """You have gone: he sleeps, in his bed if he can, and wakes when you are back."""
+        away = lambda t: self.world.user_idle >= BACK
+        if self.mode != "sit" and self._bed_here():     # told to stay, he stays
+            yield from self.to_bed()
+        else:
+            yield from self.loaf_down()
+            yield from self.hold("loaf", lambda t: t < 60000 and away(t))
+            if away(0):
+                yield from self.curl_up()
+        if self.base == "sleep":
             yield from self.hold("sleep", away)
             self.base = "sit"
             yield from self.play("uncurl")
             self.events.append(("sound", "yawn"))
             yield from self.play("yawn")
-        yield from self.stand()
-        yield from self.play("stretch")
+        yield from self.stretch_out()
 
     def fetch(self):
         """A treat: go and eat it."""
@@ -617,13 +678,16 @@ class Cat:
         self.events.append(("hush",))
         yield from self.play("sit", 600)
 
-    def fall(self):
-        """Drop to whatever is below and land on his feet."""
+    def drop(self, to=None):
+        """Fall to whatever is below, drifting to x = to on the way."""
         self.air, self.base, self.ledge = True, "stand", None
         y0, t = self.y, 0.0
         while True:
             self.frame = self.at("fall", t % 140)
-            t += yield
+            dt = yield
+            t += dt
+            if to is not None:
+                self.x += (to - self.x) * min(1.0, dt / 80)
             y = y0 + (0.0011 * t * t / 2 + 0.02 * t) * self.s
             under = [l for l in self.world.ledges if l.x0 <= self.x <= l.x1 and self.y < l.y <= y]
             floor = self.world.floor_at(self.x, self.y)[3]
@@ -636,6 +700,10 @@ class Cat:
                 break
             self.y = y
         self.air = False
+
+    def fall(self):
+        """Drop to whatever is below and land on his feet."""
+        yield from self.drop()
         yield from self.play("land")
         yield from self.play("idle", 700)
 
@@ -760,7 +828,10 @@ class Cat:
     def release(self):
         area = self.world.floor_at(self.x, self.y)
         self.x = max(area[0] + 30 * self.s, min(area[2] - 30 * self.s, self.x))
-        self.do("fall", self.fall())
+        if self._bed_here() and abs(self.x - self.world.bed) <= 30 * self.s:
+            self.do("bed", self.bedtime(dropped=True))
+        else:
+            self.do("fall", self.fall())
 
     def gaze(self):
         """(left/right, up/down) for his eyes to look at the mouse, or None."""

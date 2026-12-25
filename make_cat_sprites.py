@@ -46,6 +46,8 @@ def main():
         art.prop(cell, name, -6, -10)
         treats[name] = len(cells)
         cells.append(cell.px)
+    bed = {"whole": len(cells), "front": len(cells) + 1, "lift": art.BED_LIFT}
+    cells.extend(canvas.px for canvas in art.bed())
 
     rows = -(-len(cells) // COLS)
     sheet = np.full((rows * art.H, COLS * art.W), len(art.NAMES), np.uint8)              # last colour = see-through
@@ -57,7 +59,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     im.save(os.path.join(OUT, "abu_karsh.png"), transparency=len(art.NAMES), optimize=True)
     info = {"image": "abu_karsh.png", "width": art.W, "height": art.H, "columns": COLS, "centre": art.CX, "ground": art.GROUND, "facing": "right",
-            "gaze": {"cell": gaze_cell, "step": 8, "width": 6, "height": 7}, "treats": treats, "eyes": eyes, "moves": moves}
+            "gaze": {"cell": gaze_cell, "step": 8, "width": 6, "height": 7}, "treats": treats, "bed": bed, "eyes": eyes, "moves": moves}
     with open(os.path.join(OUT, "abu_karsh.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(info, f, separators=(",", ":"))
     print(f"{len(moves)} moves, {sum(len(m['frames']) for m in moves.values())} frames, {len(cells)} different pictures, sheet {im.size[0]}x{im.size[1]}")

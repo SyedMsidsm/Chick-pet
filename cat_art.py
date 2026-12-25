@@ -30,6 +30,8 @@ PALETTE = {
     "red": "e5323b", "red_dk": "9c1626", "blue": "8fd0ff", "blue_dk": "3b77b5",
     "heart": "ff6f91", "heart_dk": "c23562", "paper": "f4f6fb", "paper_dk": "b9c3d6", "paper_ln": "5b6785",
     "gold": "ffd75e", "gold_dk": "c98a1c",
+    # his bed
+    "tan": "d9a066", "wood": "b0713a", "wood_dk": "7d4a24",
 }
 NAMES = list(PALETTE)
 IDX = {n: i for i, n in enumerate(NAMES)}
@@ -593,3 +595,37 @@ def prop(cv, name, x, y):
 STAND = {}
 SIT = dict(hip=(-8.0, -10.5), chest=(2.0, -19.0), head=(7.0, -33.0), heel=1.0,
            nf=(6.5, 0, 0), ff=(11.0, 0, 0), nb=(-0.5, 0, 0), fb=(3.5, 0, 0), tail=(200.0, -200.0, 0, 0))
+
+
+
+# ---------------------------------------------------------------- his bed
+BED_LIFT = 5                # how high the cushion holds him, in art pixels
+
+
+def _stuffed(cv, shape, tones, weave=False):
+    """A soft padded shape: three tones by the light, a dark line where it overlaps what is behind."""
+    m = tidy(shape.mask & (PY < cv.floor))
+    lit = shape.lit()
+    tone = np.select([lit > 0.80, lit > 0.25], [IDX[tones[0]], IDX[tones[1]]], IDX[tones[2]])
+    if weave:                                             # woven willow: little alternating strands
+        strand = (_xx // 3 + _yy // 2) % 2 == 0
+        tone = np.where(strand & (lit > 0.0), IDX[tones[0]], np.where(strand, IDX[tones[1]], tone))
+    cv.px[near(m) & ~m & (cv.px >= 0)] = IDX["line"]
+    cv.px[m] = tone[m]
+
+
+def bed():
+    """A wicker basket: (the whole bed, only its front edge). Its middle is x = 0 and it stands on y = 0,
+    like him, so the app can lay the front edge over him."""
+    willow, linen = ("tan", "wood", "wood_dk"), ("w_hi", "w_mid", "w_sh")
+    front = Canvas(floor=1)
+    _stuffed(front, chain([(-29, -8, 4.6), (-23, -4.6, 4.8), (-10, -3.8, 4.6), (10, -3.8, 4.6), (23, -4.6, 4.8), (29, -8, 4.6)]),
+             willow, True)
+    front.outline()
+    whole = Canvas(floor=1)
+    _stuffed(whole, chain([(-29, -8, 4.4), (-24, -14, 5.0), (-10, -17, 5.0), (10, -17, 5.0), (24, -14, 5.0), (29, -8, 4.4)]),
+             willow, True)
+    _stuffed(whole, ellipse(0, -8, 27, 8), linen)
+    whole.outline()
+    whole.px = np.where(front.px >= 0, front.px, whole.px)
+    return whole, front

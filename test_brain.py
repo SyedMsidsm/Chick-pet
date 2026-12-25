@@ -4,7 +4,7 @@ import os
 import random
 from collections import Counter
 
-from brain import (AWAY, DEFAULTS, GB, MEMORY_FULL, NUDGES, REACH, Care, Cat, Ledge, Rub, Taps, World,
+from brain import (AWAY, BED_EVERY, BED_SLEEP, DEFAULTS, GB, MEMORY_FULL, NUDGES, REACH, Care, Cat, Ledge, Rub, Taps, World,
                    drop_food)
 
 FLOOR = [(0, 0, 1920, 1032)]
@@ -184,8 +184,8 @@ def test_petting_purrs_and_holds_still():
         c.update(DT, w)
     assert c.doing == "petted" and c.events.count(("loop", "purr")) == 1
     spot = c.x
-    run(c, w, 3)
-    assert c.doing != "petted" and ("hush",) in c.events and abs(c.x - spot) < 5
+    assert run(c, w, 3, until=lambda: c.doing != "petted")      # before he wanders off
+    assert ("hush",) in c.events and abs(c.x - spot) < 5
 
 
 def test_drag_and_drop_lands_on_his_feet():
@@ -196,7 +196,7 @@ def test_drag_and_drop_lands_on_his_feet():
         run(c, w, 1)
         assert c.doing == "held" and (c.x, c.y) == (x, y) and not c.free()
         c.release()
-        run(c, w, 5)
+        assert run(c, w, 5, until=lambda: c.doing != "fall")       # before he wanders off
         assert c.ledge == ledge and c.y == (700 if ledge else 1032), (c.ledge, c.y)
 
 
@@ -345,6 +345,81 @@ def test_focus_rests_quietly():
     assert c.doing != "focus"
 
 
+def abed(c):
+    return c.in_bed and c.base == "sleep"
+
+
+def test_at_bedtime_he_sleeps_in_his_bed_and_gets_out():
+    c, w = fresh()
+    w.bed, c.x, c.bed_next = 1850, 400, 0
+    assert run(c, w, 60, until=lambda: abed(c)), (c.doing, c.x)
+    assert abs(c.x - 1850) < 1 and c.dir == 1 and c.y == 1032 and c.free()
+    run(c, w, BED_SLEEP[0] - 20)
+    assert abed(c), "he stays for a while"
+    frames = MOVES["stretch"]["frames"]
+    deep = frames[len(frames) // 2][0]
+    assert run(c, w, BED_SLEEP[1], until=lambda: not c.in_bed or c.frame == deep)
+    assert not c.in_bed, "he gets out before he stretches: the screen edge would cut him off"
+    run(c, w, 10)
+    assert c.doing == "roam" and c.bed_next - c.clock > BED_EVERY[0] - 60
+
+
+def test_a_tap_or_a_treat_gets_him_out_of_bed():
+    for wake in ("tap", "treat"):
+        c, w = fresh()
+        w.bed, c.bed_next = 1850, 0
+        assert run(c, w, 60, until=lambda: abed(c))
+        c.tapped(2) if wake == "tap" else drop_food(w, 2, random.Random(5))
+        assert run(c, w, 10, until=lambda: c.base == "stand" and not c.in_bed), wake
+        seen = Counter()
+        run(c, w, 120, seen)
+        assert not seen["bed"], "he does not go straight back"
+
+
+def test_dropped_on_his_bed_he_lands_in_it_with_a_soft_thump():
+    def drop(x, bed=1850, ledges=()):
+        c, w = fresh(ledges=ledges)
+        w.bed = bed
+        c.grab()
+        c.dir = -1
+        c.drag_to(x, 300)
+        run(c, w, 0.3)
+        c.events.clear()
+        c.release()
+        assert run(c, w, 5, until=lambda: not c.air)
+        return c, w, ("sound", "flump") in c.events
+    for x in (1800, 1850, 1900):
+        c, w, thump = drop(x)
+        assert thump and c.in_bed and (c.x, c.y) == (1850, 1032), (x, c.x, c.y)
+        assert run(c, w, 10, until=lambda: abed(c)) and c.dir == 1, "then he naps"
+    for x, bed, ledges in ((1500, 1850, ()), (1850, None, ()), (1850, 1850, [Ledge(1, 1600, 1900, 700)])):
+        c, w, thump = drop(x, bed, ledges)
+        assert not thump and not c.in_bed, (x, bed)
+
+
+def test_when_you_are_away_he_goes_to_bed():
+    c, w = fresh()
+    w.bed, c.x = 1850, 300
+    w.user_idle = AWAY + 1
+    assert run(c, w, 60, until=lambda: abed(c))
+    run(c, w, BED_SLEEP[1] + 60)
+    assert abed(c) and c.doing == "nap", "until you are back"
+    w.user_idle = 0
+    assert run(c, w, 10, until=lambda: not c.in_bed and c.doing != "nap")
+
+
+def test_no_bed_when_told_to_sit_or_follow_or_switched_off():
+    for mode, bed in (("sit", 1850), ("follow", 1850), ("roam", None)):
+        c, w = fresh(mode=mode)
+        w.bed, c.bed_next = bed, 0
+        seen = Counter()
+        run(c, w, 60, seen)
+        assert not seen["bed"] and not c.in_bed, (mode, bed)
+    c, w = fresh(mode="sit")
+    w.bed, w.user_idle = 1850, AWAY + 1
+    assert run(c, w, 80, until=lambda: c.base == "sleep") and not c.in_bed, "told to stay, he stays"
+
+
 def test_reminders_on_a_fake_clock():
     def due(now, away=False, covered=False, junk=0, day="d1"):
         return care.due(now, day, away, covered, junk)
@@ -400,6 +475,9 @@ def test_random_pokes_never_break_him():
                 c.cheer("x")
             elif poke == 7:
                 c.set_focus(not c.focus)
+            elif poke == 9:
+                w.bed = rng.choice((None, 1850))
+                c.bed_next = 0
             elif poke == 8:
                 w.ledges = [Ledge(1, 300, 900, rng.choice((500, 700)))] if rng.random() < 0.7 else []
             run(c, w, rng.random() * 4)
