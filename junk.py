@@ -220,7 +220,7 @@ NICE_NAMES = {"msedge": "Edge", "chrome": "Chrome", "code": "VS Code", "studio64
 
 
 def top_apps(procs, with_window, me, windir, count=6):
-    """The apps using most memory that he may offer to close: (name, bytes, pids).
+    """The apps using most memory that he may offer to close: (name, bytes, pids, exe).
 
     procs: dicts with pid, ppid, name, exe and rss. System apps, Claude, he himself and whatever
     any of those are running inside are never offered.
@@ -247,5 +247,5 @@ def top_apps(procs, with_window, me, windir, count=6):
             continue
         stem = os.path.splitext(os.path.basename(group[0]["exe"]))[0]
         name = NICE_NAMES.get(stem.lower(), stem[:1].upper() + stem[1:])
-        found.append((name, sum(p["rss"] for p in group), pids))
+        found.append((name, sum(p["rss"] for p in group), pids, exe))
     return sorted(found, key=lambda a: -a[1])[:count]

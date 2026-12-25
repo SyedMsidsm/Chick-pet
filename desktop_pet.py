@@ -854,28 +854,28 @@ class PetApp:
 
         text("Using the most memory", FONT, pady=(px(12), 0))
         ticks = []
-        for name, used, _ in apps:
+        for name, used, _, exe in apps:
             tick = tk.BooleanVar(value=False)
             tk.Checkbutton(win, text=f"{name}: {junk.text(used)}", variable=tick, bg=PAPER, fg=TEXT,
                            activebackground=PAPER, font=SMALL).pack(anchor="w")
-            ticks.append((name, tick))
+            ticks.append((exe, tick))
         if apps:
             def close():
-                names = {name for name, tick in ticks if tick.get()}
-                if names:
+                exes = {exe for exe, tick in ticks if tick.get()}
+                if exes:
                     win.destroy()
-                    self.close_apps(names)
+                    self.close_apps(exes)
             self.button(win, "Close ticked", close).pack(anchor="w", pady=px(6))
         else:
             text("Nothing open that I may close.")
         if days >= RESTART_DAYS:
             text(f"A restart would help. The last one was {days} days ago.", pady=(px(10), 0))
 
-    def close_apps(self, names):
+    def close_apps(self, exes):
         """A normal close message, so save questions still appear. Never forced."""
         windows = app_windows()
-        for name, _, pids in top_apps(count=None):     # look again: the list may be old
-            if name in names:
+        for _, _, pids, exe in top_apps(count=None):    # look again: the list may be old
+            if exe in exes:                             # not the name: two apps can share one
                 for pid in pids:
                     for hwnd in windows.get(pid, []):
                         user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)

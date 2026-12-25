@@ -2,7 +2,9 @@
 import os
 import subprocess
 import tempfile
+from unittest.mock import Mock, patch
 
+import desktop_pet
 import junk
 from brain import Cat, World
 from test_brain import DT, EYES, FLOOR, MOVES
@@ -181,7 +183,18 @@ def test_system_apps_claude_and_himself_are_never_closed():
              p(9, 1, r"C:\Apps\Hidden.exe", 999), p(10, 1, "", 999), p(11, 1, r"C:\Apps\notepad.exe", 20)]
     with_window = {1, 2, 4, 5, 7, 8, 10, 11}
     apps = junk.top_apps(procs, with_window, me=6, windir=r"C:\Windows")
-    assert apps == [("Chrome", 1000, [2, 3]), ("Notepad", 20, [11])], apps
+    assert apps == [("Chrome", 1000, [2, 3], r"c:\program files\google\chrome.exe"),
+                    ("Notepad", 20, [11], r"c:\apps\notepad.exe")], apps
+
+
+def test_only_the_ticked_app_is_closed():
+    one, two = r"c:\one\electron.exe", r"c:\two\electron.exe"      # two apps, one name
+    rows = [("Electron", 9, [1], one), ("Electron", 8, [2], two)]
+    asked = []
+    with patch.multiple(desktop_pet, top_apps=lambda count: rows, app_windows=lambda: {1: [10], 2: [20]}), \
+            patch.object(desktop_pet.user32, "PostMessageW", lambda hwnd, *_: asked.append(hwnd)):
+        desktop_pet.PetApp.close_apps(Mock(), {two})
+    assert asked == [20], asked
 
 
 if __name__ == "__main__":
