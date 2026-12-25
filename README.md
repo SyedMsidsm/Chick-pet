@@ -25,7 +25,7 @@ Keep the `output` and `sounds` folders next to the scripts.
 | **Tap him twice** | roams freely |
 | **Tap him three times** | follows your mouse; if it is out of reach he watches it or jumps at it, and if it rests near him he pounces |
 | **Press any mouse button** while he follows | stops following and sits |
-| **Rub his head** | purrs |
+| **Rub his head** | purrs for as long as you keep rubbing him |
 | **Drag him and let go** | hangs from your hand, then lands on his feet; over his basket he drops in with a soft thump and naps |
 | **Ctrl + Alt** (together, nothing else) | a fish or a biscuit drops and he runs to eat it |
 | **Ctrl + Shift + CapsLock** | hides him; press again to call him back beside your cursor |

@@ -811,10 +811,10 @@ class Cat:
         self.set_mode({1: "sit", 2: "roam", 3: "follow"}[taps])
 
     def stroke(self):
-        """His head is being rubbed."""
+        """He is being rubbed. He purrs until two seconds after the last touch."""
         if self.air or self.doing in ("fetch", "eat", "ask"):
             return
-        self.petting = 1100.0
+        self.petting = 2000.0
         if self.doing != "petted":
             self.do("petted", self.petted())
 

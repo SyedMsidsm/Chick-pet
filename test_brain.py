@@ -1,5 +1,6 @@
 """Headless checks with a fake clock and no screen: python test_brain.py"""
 import json
+import math
 import os
 import random
 from collections import Counter
@@ -186,6 +187,31 @@ def test_petting_purrs_and_holds_still():
     spot = c.x
     assert run(c, w, 3, until=lambda: c.doing != "petted")      # before he wanders off
     assert ("hush",) in c.events and abs(c.x - spot) < 5
+
+
+def test_he_purrs_for_as_long_as_you_rub():
+    """Quick strokes start it; then slow ones that wander down his back keep it going."""
+    from types import SimpleNamespace as Fake
+    from unittest.mock import patch
+    import desktop_pet as dp
+    for pressed in (False, True):
+        c, w = fresh()
+        c.events = []
+        mouse, now = [900, 500], [0.0]
+        app = Fake(cat=c, s=2, rub=Rub(12), press=(900, 500) if pressed else None, on_head=True, petted=False,
+                   dragging=False, over_head=lambda y: y < 60)
+        move = dp.PetApp.on_drag if pressed else dp.PetApp.on_hover
+        with patch.object(dp, "cursor_pos", lambda: tuple(mouse)), \
+                patch("time.perf_counter", lambda: now[0]):
+            for n in range(60 * 60):
+                now[0] = n * DT
+                pace = 0.5 if n < 120 else 3.0          # seconds there and back
+                mouse[0] = 900 + 25 * math.sin(now[0] * 2 * math.pi / pace)
+                move(app, Fake(x=mouse[0], y=40 if n < 300 else 90))
+                c.update(DT, w)
+                assert n < 120 or c.doing == "petted", (pressed, round(now[0], 1), "seconds")
+        assert c.events.count(("loop", "purr")) == 1 and c.events[-1] == ("loop", "purr"), c.events
+        assert run(c, w, 3, until=lambda: c.doing != "petted"), "and he stops when you do"
 
 
 def test_drag_and_drop_lands_on_his_feet():

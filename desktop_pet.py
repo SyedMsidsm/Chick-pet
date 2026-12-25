@@ -568,7 +568,7 @@ class PetApp:
         px, py = self.press
         if not self.dragging:
             if self.on_head:
-                if self.rub.feed(cx, time.perf_counter()):
+                if self.petted or self.rub.feed(cx, time.perf_counter()):
                     self.petted = True
                     self.cat.stroke()
                 # Rubbing stays near the head; pulling away picks him up.
@@ -600,7 +600,9 @@ class PetApp:
         """Stroking over the head without pressing counts as petting too."""
         if self.press:
             return
-        if not self.over_head(e.y):
+        if self.cat.doing == "petted":      # once he purrs, any touch anywhere keeps him going
+            self.cat.stroke()
+        elif not self.over_head(e.y):
             self.rub.reset()
         elif self.rub.feed(e.x, time.perf_counter()):
             self.cat.stroke()
