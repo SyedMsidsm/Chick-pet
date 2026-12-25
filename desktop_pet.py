@@ -381,6 +381,7 @@ class PetApp:
         self.buttons = set()
         self.combo_start, self.combo_dirty = None, False
         self.food_views = {}            # id(food) -> (window, label, hwnd)
+        self.bed_view = None            # (window, picture, hwnd)
         self.bubble, self.shown = None, None    # (window, hwnd) and what it says
         self.panel = None               # the Refresh window
         self.sounding = False
@@ -404,6 +405,7 @@ class PetApp:
         self.focus_var = tk.BooleanVar(value=False)
         self.nudge_var = tk.IntVar(value=self.settings["nudge_minutes"])
         self.limit_var = tk.IntVar(value=self.settings["limit_gb"])
+        self.bed_var = tk.BooleanVar(value=self.settings["bed"])
         self.apply_autostart()
         self.build_menu()
         self.label.bind("<ButtonPress-1>", self.on_press)
@@ -444,6 +446,7 @@ class PetApp:
                                     command=self.apply_options)
             m.add_cascade(label=title, menu=sub)
         m.add_command(label="Eat Gradle's junk...", command=self.eat_gradle)
+        m.add_checkbutton(label="Cat bed", variable=self.bed_var, command=self.apply_options)
         m.add_checkbutton(label="Start with Windows", variable=self.autostart_var,
                           command=self.apply_options)
         m.add_separator()
@@ -460,6 +463,7 @@ class PetApp:
             self.care.restart(time.monotonic())
         self.settings["limit_gb"] = self.limit_var.get()
         self.settings["sounds"] = self.sound_var.get()
+        self.settings["bed"] = self.bed_var.get()
         if not self.settings["sounds"]:
             self.hush()
         if self.settings["autostart"] != self.autostart_var.get():
@@ -564,7 +568,7 @@ class PetApp:
         px, py = self.press
         if not self.dragging:
             if self.on_head:
-                if self.rub.feed(cx, time.perf_counter()):
+                if self.petted or self.rub.feed(cx, time.perf_counter()):
                     self.petted = True
                     self.cat.stroke()
                 # Rubbing stays near the head; pulling away picks him up.
@@ -596,7 +600,9 @@ class PetApp:
         """Stroking over the head without pressing counts as petting too."""
         if self.press:
             return
-        if not self.over_head(e.y):
+        if self.cat.doing == "petted":      # once he purrs, any touch anywhere keeps him going
+            self.cat.stroke()
+        elif not self.over_head(e.y):
             self.rub.reset()
         elif self.rub.feed(e.x, time.perf_counter()):
             self.cat.stroke()
@@ -615,8 +621,8 @@ class PetApp:
         return ImageTk.PhotoImage(
             flat.resize((img.width * self.s, img.height * self.s), Image.NEAREST), master=self.root)
 
-    def image_for(self, cell, facing, gaze):
-        key = (cell, facing, gaze)
+    def image_for(self, cell, facing, gaze, in_bed=False):
+        key = (cell, facing, gaze, in_bed)
         if key not in self.cache:
             img = self.cell(cell)
             if gaze:                    # his eyes follow the mouse
@@ -629,12 +635,18 @@ class PetApp:
                     img.alpha_composite(eye, (spots[i], spots[i + 1]))
             if facing < 0:
                 img = img.transpose(Image.FLIP_LEFT_RIGHT)
+            if in_bed:                  # up on the cushion, with the front of the basket over him
+                seat = Image.new("RGBA", img.size)
+                seat.paste(img, (0, -self.info["bed"]["lift"]))
+                shift = self.info["width"] - 2 * self.info["centre"] if facing < 0 else 0
+                seat.alpha_composite(self.cell(self.info["bed"]["front"]), (shift, 0))
+                img = seat
             self.cache[key] = self.photo(img)
         return self.cache[key]
 
     def draw(self):
         c = self.cat
-        img = self.image_for(c.frame, c.dir, c.gaze())
+        img = self.image_for(c.frame, c.dir, c.gaze(), c.in_bed and self.world.bed is not None)
         if img is not self.last_image:
             self.label.config(image=img)
             self.last_image = img
@@ -661,6 +673,29 @@ class PetApp:
         hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
         overlay_style(hwnd, click_through)
         return hwnd
+
+    def sync_bed(self, full):
+        """His basket in the bottom right corner. Clicks go through it."""
+        area = self.floors[0]
+        x, floor = area[2] - 35 * self.s, area[3]       # half his basket, so it touches the edge
+        self.world.bed = x if self.settings["bed"] else None
+        covered = bool(full) and full[0] <= x < full[2] and full[1] <= floor - 1 < full[3]
+        if not (self.visible and self.settings["bed"]) or covered:
+            if self.bed_view and self.bed_view[0].state() != "withdrawn":
+                self.bed_view[0].withdraw()
+            return
+        if not self.bed_view:
+            win = self.make_overlay()
+            picture = self.photo(self.cell(self.info["bed"]["whole"]))
+            tk.Label(win, image=picture, bd=0, bg=KEY, highlightthickness=0).pack()
+            self.bed_view = (win, picture, self.show_overlay(win, click_through=True))
+        win = self.bed_view[0]
+        win.geometry(f"{self.w}x{self.h}+{round(x - self.info['centre'] * self.s)}"
+                     f"+{round(floor - self.info['ground'] * self.s)}")
+        if win.state() == "withdrawn":
+            win.deiconify()
+            self.next_raise = 0.0       # so that he goes back on top of it
+        win.update_idletasks()
 
     def give_treat(self):
         if self.visible:
@@ -908,6 +943,7 @@ class PetApp:
                 for view in self.food_views.values():
                     view[0].withdraw()
                 self.sync_bubble()
+        self.sync_bed(full)
 
     def poll_combo(self, now):
         """True once when Ctrl and Alt were pressed together, with nothing else, and let go."""
@@ -1005,7 +1041,8 @@ class PetApp:
                 if now >= self.next_raise and not self.menu_open:      # stay above newly opened topmost windows
                     self.next_raise = now + 1.0
                     # HWND_TOPMOST, with NOSIZE | NOMOVE | NOACTIVATE
-                    handles = [self.hwnd] + [v[2] for v in self.food_views.values()]
+                    handles = [self.bed_view[2]] if self.bed_view else []      # first, so under him
+                    handles += [self.hwnd] + [v[2] for v in self.food_views.values()]
                     for h in handles + ([self.bubble[1]] if self.bubble else []):
                         user32.SetWindowPos(h, HWND(-1), 0, 0, 0, 0, 0x13)
             else:

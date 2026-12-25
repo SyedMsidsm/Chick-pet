@@ -25,13 +25,15 @@ Keep the `output` and `sounds` folders next to the scripts.
 | **Tap him twice** | roams freely |
 | **Tap him three times** | follows your mouse; if it is out of reach he watches it or jumps at it, and if it rests near him he pounces |
 | **Press any mouse button** while he follows | stops following and sits |
-| **Rub his head** | purrs |
-| **Drag him and let go** | hangs from your hand, then lands on his feet |
+| **Rub his head** | purrs for as long as you keep rubbing him |
+| **Drag him and let go** | hangs from your hand, then lands on his feet; over his basket he drops in with a soft thump and naps |
 | **Ctrl + Alt** (together, nothing else) | a fish or a biscuit drops and he runs to eat it |
 | **Ctrl + Shift + CapsLock** | hides him; press again to call him back beside your cursor |
 | **Right-click him** | the menu |
 
-When you are away he loafs, then sleeps, and stretches when you come back. He moves faster while the
+He has a wicker basket in the bottom right corner: every 20 to 40 minutes, when he is roaming, he climbs in and
+sleeps for 3 to 8 minutes (tap him to wake him; **Cat bed** in the menu takes it away). When you are away he
+sleeps there too, and stretches when you come back. He moves faster while the
 processor is busy, and tells you when memory is nearly full. He hides while a full-screen app is in front.
 
 ## Looking after the laptop
