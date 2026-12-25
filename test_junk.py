@@ -112,7 +112,7 @@ def test_a_browser_that_opens_halfway_stops_him():
         root, items = fake(tmp)
         files = [write(root, rf"Local\Google\Chrome\User Data\Default\Cache\f{n}") for n in range(20)]
         looks = []
-        items["chrome"].busy = lambda: looks.append(1) or len(looks) > 6
+        items["chrome"].busy = lambda: looks.append(1) or len(looks) > 7
         meal = junk.Meal([items["chrome"]])
         meal.join(20)
         left = sum(map(os.path.exists, files))
@@ -121,6 +121,25 @@ def test_a_browser_that_opens_halfway_stops_him():
         assert junk.eat(items["chrome"]) == (0, False) and sum(map(os.path.exists, files)) == 15
         items["chrome"].busy = lambda: False                # closed: the rest
         assert junk.eat(items["chrome"]) == (150, True)
+
+
+def test_a_browsers_lock_file_stops_him_at_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, items = fake(tmp)
+        files = [write(root, rf"Local\Google\Chrome\User Data\Default\Cache\f{n}") for n in range(20)]
+        removed, real, slow = [], os.remove, junk.CHECK_SECONDS
+
+        def remove(path):
+            real(path)
+            removed.append(path)
+            if len(removed) == 3:
+                write(root, items["chrome"].lock)       # Chrome starts, between two looks at processes
+        junk.os.remove, junk.CHECK_SECONDS = remove, 60
+        try:
+            assert junk.eat(items["chrome"]) == (30, False)
+        finally:
+            junk.os.remove, junk.CHECK_SECONDS = real, slow
+        assert sum(map(os.path.exists, files)) == 17 and items["chrome"].in_use()
 
 
 def test_npm_and_pip_use_their_own_commands():
@@ -156,13 +175,13 @@ def test_not_now_deletes_nothing():
 
         until(cat.free)
         cat.ask("Too much junk! Can I eat it?", yes, angry=True)
-        until(lambda: cat.bubble)
-        assert [label for label, _ in cat.bubble[1]] == ["Yes, eat it", "Not now"]
+        until(lambda: cat.question)
+        assert [label for label, _ in cat.question[1]] == ["Yes, eat it", "Not now"]
         assert os.path.exists(junked), "asking deletes nothing"
-        dict(cat.bubble[1])["Not now"]()
+        dict(cat.question[1])["Not now"]()
         for _ in range(600):
             cat.update(DT, world)
-        assert not fed and os.path.exists(junked) and cat.bubble is None
+        assert not fed and os.path.exists(junked) and cat.question is None
 
 
 def test_gradle_waits_for_android_studio():
@@ -185,6 +204,15 @@ def test_system_apps_claude_and_himself_are_never_closed():
     apps = junk.top_apps(procs, with_window, me=6, windir=r"C:\Windows")
     assert apps == [("Chrome", 1000, [2, 3], r"c:\program files\google\chrome.exe"),
                     ("Notepad", 20, [11], r"c:\apps\notepad.exe")], apps
+
+
+def test_claude_running_on_node_keeps_its_terminal_open():
+    def p(pid, ppid, name, cmdline=""):
+        return {"pid": pid, "ppid": ppid, "name": name, "exe": rf"C:\Apps\{name}", "rss": 10, "cmdline": cmdline}
+    procs = [p(1, 0, "WindowsTerminal.exe"), p(2, 1, "node.exe", r"node C:\npm\@anthropic-ai\claude-code\cli.js"),
+             p(3, 0, "Server.exe"), p(4, 3, "node.exe", "node server.js")]
+    apps = junk.top_apps(procs, {1, 3}, me=99, windir=r"C:\Windows")
+    assert [a[0] for a in apps] == ["Server"], apps
 
 
 def test_only_the_ticked_app_is_closed():

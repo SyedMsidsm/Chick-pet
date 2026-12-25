@@ -97,6 +97,6 @@ One test writes and removes a temporary startup entry under a test name.
 
 He reads your cursor position, which mouse buttons and which of Ctrl, Alt and the other keys are held down
 at that moment (for Ctrl+Alt and the hide shortcut), how long you have been idle, and the position of open
-windows. For Refresh and junk he reads running program names, their memory use and command lines of Java
-(to see whether Gradle is running), and the sizes of the cache folders above. He records nothing you type
+windows. For Refresh and junk he reads running program names, their memory use, the command lines of Java
+(to see whether Gradle is running) and Node (so he never closes Claude), and the sizes of the cache folders above. He records nothing you type
 and sends nothing over the network.

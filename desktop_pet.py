@@ -215,8 +215,13 @@ def app_windows():
 def top_apps(count=6):
     procs = []
     for p in psutil.process_iter(["pid", "ppid", "name", "exe", "memory_info"]):
-        memory = p.info["memory_info"]
-        procs.append({**p.info, "rss": memory.rss if memory else 0})
+        memory, cmdline = p.info["memory_info"], ""
+        if (p.info["name"] or "").lower() == "node.exe":     # Claude Code may run on Node
+            try:
+                cmdline = " ".join(p.cmdline())
+            except psutil.Error:
+                cmdline = "claude"      # can't tell, so leave it and its terminal alone
+        procs.append({**p.info, "rss": memory.rss if memory else 0, "cmdline": cmdline})
     return junk.top_apps(procs, set(app_windows()), os.getpid(), os.environ["SystemRoot"], count)
 
 
@@ -708,7 +713,7 @@ class PetApp:
         return win, hwnd
 
     def sync_bubble(self):
-        said = self.cat.bubble if self.visible else None
+        said = (self.cat.bubble or self.cat.question) if self.visible else None
         if said != self.shown:
             if self.bubble:
                 self.bubble[0].destroy()
@@ -784,7 +789,7 @@ class PetApp:
         """The part of a yes that waited for a browser to close. It ends with the day."""
         today = datetime.date.today()
         self.later = {k: v for k, v in self.later.items() if v[1] == today}
-        ready = [item for item, _ in self.later.values() if not item.busy()]
+        ready = [item for item, _ in self.later.values() if not item.in_use()]
         if ready:
             for item in ready:
                 del self.later[item.key]
@@ -820,7 +825,7 @@ class PetApp:
 
         def look():
             items = junk.catalog()
-            return (items, junk.measure(items), {i.key for i in items if i.busy and i.busy()},
+            return (items, junk.measure(items), {i.key for i in items if i.in_use()},
                     top_apps(), int((time.time() - psutil.boot_time()) // 86400))
         self.background(look, lambda report: self.fill_refresh(win, report))
 
@@ -927,19 +932,22 @@ class PetApp:
 
     def care_step(self, now):
         """Anything to tell you? Only when he can be interrupted."""
-        if not self.cat.free():
+        # While you are away he sleeps and can't be interrupted, but Care must still hear the
+        # time pass, so the reminders you miss are skipped.
+        away = self.world.user_idle > AWAY
+        if not away and not self.cat.free():
             return
         quiet = self.care.quiet(self.front)
-        if self.news and not quiet:
+        if self.news and not quiet and not away:
             self.cat.cheer(self.news)
             self.news = None
             return
-        if self.later and not quiet and not self.meal and now >= self.next_later:
+        if self.later and not quiet and not away and not self.meal and now >= self.next_later:
             self.next_later = now + 10
             self.eat_later()
             return
         due = self.care.due(time.monotonic(), datetime.date.today().isoformat(),
-                            self.world.user_idle > AWAY, self.front,
+                            away, self.front,
                             0 if self.meal else self.junk_total())
         if not due:
             return

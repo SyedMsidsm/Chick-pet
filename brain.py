@@ -18,7 +18,8 @@ MARGIN = 62                 # art pixels he keeps from a screen edge
 LEDGE_MARGIN = 22           # and from the end of a window top
 AWAY = 180                  # seconds without keyboard or mouse before he lies down
 BACK = 5                    # and you are back when you touched one this recently
-ASK_WAIT = 120000           # how long he glares, waiting for an answer
+ASK_WAIT = 120              # seconds a question stays above him
+EATING = 1920               # milliseconds of munching: two mouthfuls
 FOCUS_MINUTES = 25
 MEMORY_FULL = "Phew. Memory is almost full."
 NUDGES = ("Time for some water?", "Short break? Rest your eyes.")
@@ -190,7 +191,9 @@ class Cat:
         self.focus = False
         self.touched = False                # a mouse button is held on him
         self.air = False                    # mid jump, fall or in your hand
-        self.bubble = None                  # (words, ((button, action), ...))
+        self.bubble = None                  # (words, ()), gone when the behaviour ends
+        self.question = None                # (words, buttons): stays until answered
+        self.unasked, self.question_left = None, 0.0
         self.events = []                    # ("sound", name), ("loop", name) or ("hush",)
         self.clock, self.petting, self.tired_at = 0.0, 0.0, -1e9
         self.doing, self.job = "", None
@@ -198,6 +201,7 @@ class Cat:
 
     # ------------------------------------------------------------ running a behaviour
     def do(self, name, job):
+        self._put_question()                # interrupted before he asked: ask now
         self.doing, self.job = name, job
         self.bubble, self.air = None, False
         self.events.append(("hush",))
@@ -226,6 +230,10 @@ class Cat:
         for f in world.foods:
             f.update(dt, self.s)
         world.foods[:] = [f for f in world.foods if f.bites > 0 and f.age < 150]
+        if self.question:
+            self.question_left -= dt
+            if self.question_left <= 0:
+                self.question = None
         if self.doing == "held":
             return self._send(dt * 1000)
         if self.mode == "follow" and world.mouse_pressed and not self.touched:
@@ -241,6 +249,9 @@ class Cat:
                 self.do("fetch", self.fetch())
             elif self.touched and self.doing != "petted":
                 return                      # holds still under your finger
+            elif (world.memory_full and idle and not self.focus and not self.question
+                  and self.clock - self.tired_at > 600):
+                self.do("tired", self.tired())
             elif idle and not self.focus and world.user_idle > AWAY:
                 self.do("nap", self.nap())
         if self.job is None:
@@ -250,7 +261,8 @@ class Cat:
 
     def free(self):
         """True when he can be interrupted to tell you something."""
-        return not self.air and not self.touched and self.doing in ("roam", "sit", "follow", "focus")
+        return (not self.air and not self.touched and not self.question
+                and self.doing in ("roam", "sit", "follow", "focus"))
 
     # ------------------------------------------------------------ pieces of behaviour
     def at(self, move, ms):
@@ -464,9 +476,7 @@ class Cat:
     def roam(self):
         r = self.rng.random()
         lo, hi = self.bounds()
-        if self.world.memory_full and self.clock - self.tired_at > 600:
-            yield from self.tired()
-        elif self.ledge is not None and r < 0.2:
+        if self.ledge is not None and r < 0.2:
             yield from self.jump_down()
         elif r < 0.36:
             yield from self.go("walk", self.rng.uniform(lo, hi))
@@ -516,7 +526,10 @@ class Cat:
                 continue
             way = 1 if mx >= self.x else -1
             goal = lambda: self.clamp(self.world.cursor[0] - way * 45 * s)
-            if abs(mx - self.x) > 90 * s and abs(goal() - self.x) > 8 * s:
+            # worth walking: it is away from him and there is somewhere to go (not another screen)
+            walkable = lambda x: (abs(x - self.x) > 90 * s
+                                  and abs(self.clamp(x - way * 45 * s) - self.x) > 8 * s)
+            if walkable(mx):
                 far = abs(goal() - self.x)
                 gait = "run" if far > 500 else "trot" if far > 200 else "walk"
                 yield from self.face(way)
@@ -540,15 +553,15 @@ class Cat:
                 cx, cy = self.world.cursor
                 if math.hypot(cx - spot[0], cy - spot[1]) > 12:
                     spot, still, pounced = (cx, cy), 0.0, False
-                if abs(cx - self.x) > 90 * s or ((cx - self.x) * self.dir < -16 * s):
+                if walkable(cx) or (cx - self.x) * self.dir < -16 * s:
                     break
                 high = (self.y - cy) / s
                 if still > 2400 and not pounced:
                     pounced = True
-                    if high > 100:          # out of reach: jump at it
+                    if high > 100 or abs(cx - self.x) > 90 * s:     # out of reach: jump at it
                         yield from self.stand()
                         yield from self.leap(self.clamp(self.x + self.dir * 10 * s), self.y,
-                                             self.ledge, min(high - 40, 90))
+                                             self.ledge, max(30, min(high - 40, 90)))
                     else:
                         yield from self.pounce(cx)
                     break
@@ -631,8 +644,8 @@ class Cat:
         yield from self.hold("held", lambda t: True)
 
     def tired(self):
-        yield from self.stand()
         self.tired_at = self.clock
+        yield from self.stand()
         self.bubble = (MEMORY_FULL, ())
         yield from self.play("tired", 5200)
         self.bubble = None
@@ -656,7 +669,16 @@ class Cat:
         yield from self.play("idle", 3500)
         self.bubble = None
 
+    def _put_question(self):
+        if self.unasked:
+            self.question, self.unasked = self.unasked, None
+            self.question_left = ASK_WAIT
+
     def _asking(self, words, on_yes, angry):
+        def yes():
+            self.question = None
+            on_yes()
+        self.unasked = (words, (("Yes, eat it", yes), ("Not now", self.not_now)))
         yield from self.stand()
         if angry:
             self.events.append(("sound", "angry"))
@@ -664,9 +686,8 @@ class Cat:
             self.base = "sit"
         else:
             yield from self.sit()
-        self.bubble = (words, (("Yes, eat it", on_yes), ("Not now", self.not_now)))
-        yield from self.play("grumpy" if angry else "sit", ASK_WAIT)
-        self.bubble = None
+        self._put_question()
+        yield from self.hold("grumpy" if angry else "sit", lambda t: self.question)
 
     def _eating(self):
         """Two quick mouthfuls, about 2 seconds. The cleaning carries on behind him."""
@@ -675,8 +696,11 @@ class Cat:
         if not area[0] <= self.x + 45 * self.s * self.dir <= area[2]:
             yield from self.turn()
         self.events.append(("loop", "munch"))
-        yield from self.play("eat")
-        yield from self.play("eat_1")       # the pile is nearly gone
+        stages = ("eat", "eat_2", "eat_1", "eat_0")     # the pile shrinks to nothing
+        t = 0.0
+        while t < EATING:
+            self.frame = self.at(stages[int(t * len(stages) // EATING)], t)
+            t += yield
         self.events.append(("hush",))
 
     # ------------------------------------------------------------ asked of him
@@ -690,9 +714,12 @@ class Cat:
         self.do("ask", self._asking(words, on_yes, angry))
 
     def not_now(self):
-        self.do("answered", self.play("sit", 1500))
+        self.question = None
+        if self.doing == "ask":
+            self.do("answered", self.play("sit", 1500))
 
     def eat_junk(self):
+        self.question = self.unasked = None
         self.do("eat", self._eating())
 
     def set_focus(self, on):
