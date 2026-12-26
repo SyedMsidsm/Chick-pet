@@ -34,14 +34,21 @@ Keep the `output` and `sounds` folders next to the scripts.
 He has a wicker basket in the bottom right corner: every 20 to 40 minutes, when he is roaming, he climbs in and
 sleeps for 3 to 8 minutes (tap him to wake him; **Cat bed** in the menu takes it away). When you are away he
 sleeps there too, and stretches when you come back. He moves faster while the
-processor is busy, and tells you when memory is nearly full. He hides while a full-screen app is in front.
+processor is busy. He hides while a full-screen app is in front.
 
 ## Looking after the laptop
 
 - **Refresh** (top of the menu): the junk he can eat now with sizes and an **Eat it** button, the apps using
   the most memory with **Close ticked**, and a note when a restart would help (7 days or more).
+- **Memory full** (90% or more): he asks above his head, for up to 2 minutes. With Chrome open:
+  **Close Chrome and clean**, **Just clean** or **Not now**. Without it: **Show apps** (opens Refresh),
+  **Just clean** or **Not now**. Then he says no more about memory for an hour. Eating junk frees disk
+  space, not memory: closing apps is what helps memory.
 - **Junk alarm**: when the junk is over the limit (3 GB; pick 1, 3, 5 or 10) he gets angry and asks, at most
   once a day. He eats only if you say yes.
+- **Chrome open with junk**: the alarm and Refresh offer **Close Chrome and clean** or **Just clean**.
+  He closes Chrome the normal way, never by force, only when you click, and he never closes Claude.
+  Save what you are typing first; incognito tabs won't come back.
 - **Reminders** every 30 minutes (15, 30, 45, 60 or off), in turn: water, then a short break.
 - **Focus for 25 minutes**: he rests quietly. No sounds, reminders or alarms until it ends.
 
@@ -62,7 +69,8 @@ Never anything else: no projects, downloads, photos, logins, cookies, website st
 never followed. Nothing is deleted without your click, and what he eats does not go to the Recycle Bin.
 
 If a browser is open when you say yes, he eats the rest and finishes that part when you close it (until he
-quits or the day ends).
+quits or the day ends). The same happens if you pick **Just clean**, or if Chrome is still open 15 seconds
+after he asked it to close (a save question, or it runs in the background).
 
 ## How it is built
 

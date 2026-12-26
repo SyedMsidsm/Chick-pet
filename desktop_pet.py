@@ -29,7 +29,8 @@ import psutil
 from PIL import Image, ImageTk
 
 import junk
-from brain import AWAY, DEFAULTS, Care, Cat, Ledge, Rub, Taps, World, drop_food
+from brain import (AWAY, DEFAULTS, MEMORY_FULL, MEMORY_QUIET, Care, Cat, Ledge, Rub, Taps, World,
+                   drop_food)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHEET = os.path.join(HERE, "output", "abu_karsh.png")
@@ -44,6 +45,10 @@ TICK_MS = 16
 CHOICES = {"limit_gb": (1, 3, 5, 10), "nudge_minutes": (15, 30, 45, 60, 0)}
 MEASURE_AFTER, MEASURE_EVERY = 180, 3 * 3600
 RESTART_DAYS = 7
+CHROME_EXE = r"google\chrome\application\chrome.exe"
+CHROME_WAIT = 15        # seconds he gives Chrome to close before eating the rest
+CHROME_WARNING = "Save what you are typing in Chrome first. Incognito tabs won't come back."
+CHROME_STAYED = "Chrome is still open: a save question, or it runs in the background."
 # bubbles and the Refresh window
 PAPER, TEXT, BORDER, MAIN, BUTTON_EDGE = "#fffdf8", "#2a1a12", "#43190e", "#bf4d0c", "#b99a86"
 FONT, SMALL = ("Segoe UI Semibold", 11), ("Segoe UI", 10)
@@ -225,6 +230,21 @@ def top_apps(count=6):
     return junk.top_apps(procs, set(app_windows()), os.getpid(), os.environ["SystemRoot"], count)
 
 
+def ask_to_close(wanted):
+    """A normal close message to the apps whose path is wanted, so save questions still appear.
+    Never forced."""
+    windows = app_windows()
+    for _, _, pids, exe in top_apps(count=None):    # look again: an older list may be out of date
+        if wanted(exe):                             # not the name: two apps can share one
+            for pid in pids:
+                for hwnd in windows.get(pid, []):
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+
+def chrome_item():
+    return next(i for i in junk.catalog() if i.key == "chrome")
+
+
 def fullscreen_monitor_rect(own):
     """Monitor rect if the active app is fullscreen there (video, game, slideshow)."""
     fg = user32.GetForegroundWindow()
@@ -389,6 +409,8 @@ class PetApp:
         self.inbox = queue.Queue()      # results from background threads
         self.sizes, self.measuring = {}, False
         self.meal, self.news = None, None
+        self.closing = False            # waiting for Chrome to close, to eat its junk too
+        self.asked_chrome = False       # so the meal can say that it stayed open
         self.later = {}                 # key -> (item, day): eat once it is closed
         self.menu_open = False
         self.dismissed = False          # sent away with the hotkey
@@ -796,12 +818,73 @@ class PetApp:
     def junk_total(self):
         return sum(n for key, n in self.sizes.items() if key not in self.later)
 
+    def chrome_choices(self, food=None):
+        return [("Close Chrome and clean", lambda: self.close_chrome(food)),
+                ("Just clean", lambda: self.eat_junk(food))]
+
     def alarm(self, total):
-        self.cat.ask(f"Too much junk! {junk.text(total)}. Can I eat it?", self.eat_junk, angry=True)
+        words = f"Too much junk! {junk.text(total)}. Can I eat it?"
+        if self.sizes.get("chrome", 0) >= junk.MB and chrome_item().in_use():
+            self.cat.offer(f"{words} {CHROME_WARNING}", self.chrome_choices(), "angry")
+        else:
+            self.cat.ask(words, self.eat_junk, angry=True)
+
+    def check_memory(self):
+        """Look at Chrome and the junk off the screen's thread, then ask."""
+        def look():
+            is_open = chrome_item().in_use()
+            return (junk.measure(junk.catalog()), is_open,
+                    junk.memory_used("chrome.exe") if is_open else 0)
+        self.background(look, self.memory_question)
+
+    def memory_question(self, report):
+        if report is None:
+            return
+        if (self.meal or self.closing or not self.visible or not self.cat.free()
+                or self.care.quiet(self.front) or self.world.user_idle > AWAY):
+            self.care.memory_at = 0     # not a good moment after all: try again
+            return
+        self.sizes, is_open, used = report
+        food = any(n >= junk.MB for n in self.sizes.values())
+        words = MEMORY_FULL
+        if is_open:
+            words += f" Chrome is using {junk.text(used)}. {CHROME_WARNING}"
+            buttons = self.chrome_choices() if food else [("Close Chrome", lambda: self.close_chrome([]))]
+        else:
+            buttons = [("Show apps", self.open_refresh)]
+            if food:
+                buttons.append(("Just clean", self.eat_junk))
+        self.cat.offer(words, buttons, "tired", topic="memory")
+
+    def close_chrome(self, food=None):
+        """Only ever from your click: ask Chrome to close, wait for it, then eat."""
+        if self.meal or self.closing:
+            return self.say("Wait, I'm still eating.")
+        chrome = chrome_item()
+        self.closing = True
+        if food != []:
+            self.later.pop("chrome", None)      # it is part of this meal now
+        ask_to_close(lambda exe: exe.endswith(CHROME_EXE))
+        self.say("Closing Chrome.")
+
+        def wait():
+            end = time.monotonic() + CHROME_WAIT
+            while chrome.in_use() and time.monotonic() < end:
+                time.sleep(0.2)
+            return chrome.in_use()
+        self.background(wait, lambda stayed: self.chrome_waited(food, stayed))
+
+    def chrome_waited(self, food, stayed):
+        self.closing = False
+        if food == []:                  # no junk: closing it was all you asked for
+            self.news = CHROME_STAYED if stayed else "Chrome is closed."
+        else:
+            self.asked_chrome = True
+            self.eat_junk(food)         # still open: its part waits in self.later
 
     def eat_junk(self, items=None):
         """Only ever called from a button you clicked."""
-        if self.meal:
+        if self.meal or self.closing:
             return self.say("Wait, I'm still eating.")
         items = items or [i for i in junk.catalog() if self.sizes.get(i.key, 1)]
         self.meal = junk.Meal(items)
@@ -814,6 +897,9 @@ class PetApp:
         for item in browsers:
             self.later[item.key] = (item, today)
         self.news = meal_words(meal.freed, browsers)
+        if self.asked_chrome and any(i.key == "chrome" for i in browsers):
+            self.news = f"{CHROME_STAYED} {self.news}"
+        self.asked_chrome = False
         if len(browsers) < len(meal.later):
             self.news = "Gradle started running, so I left the rest of its junk."
         for item in meal.items:
@@ -885,10 +971,17 @@ class PetApp:
             note = f"  (after you close {item.app})" if item.key in busy else ""
             text(f"{item.name}: {junk.text(sizes[item.key])}{note}")
         if food:
-            def eat():
-                win.destroy()
-                self.eat_junk(food)
-            self.button(win, "Eat it", eat, main=True).pack(anchor="w", pady=px(6))
+            def then(action):
+                return lambda: (win.destroy(), action())
+            if "chrome" in busy and any(i.key == "chrome" for i in food):
+                text(CHROME_WARNING, pady=(px(6), 0))
+                row = tk.Frame(win, bg=PAPER)
+                row.pack(anchor="w", pady=px(6))
+                for n, (label, action) in enumerate(self.chrome_choices(food)):
+                    self.button(row, label, then(action), main=n == 0).pack(side="left", padx=(0, px(6)))
+            else:
+                self.button(win, "Eat it", then(lambda: self.eat_junk(food)),
+                            main=True).pack(anchor="w", pady=px(6))
         else:
             text("No junk worth eating.")
 
@@ -912,13 +1005,7 @@ class PetApp:
             text(f"A restart would help. The last one was {days} days ago.", pady=(px(10), 0))
 
     def close_apps(self, exes):
-        """A normal close message, so save questions still appear. Never forced."""
-        windows = app_windows()
-        for _, _, pids, exe in top_apps(count=None):    # look again: the list may be old
-            if exe in exes:                             # not the name: two apps can share one
-                for pid in pids:
-                    for hwnd in windows.get(pid, []):
-                        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        ask_to_close(exes.__contains__)
         self.say("I asked them to close. Answer any save questions.")
 
     # ---------------------------------------------------------- loop
@@ -971,6 +1058,8 @@ class PetApp:
         # While you are away he sleeps and can't be interrupted, but Care must still hear the
         # time pass, so the reminders you miss are skipped.
         away = self.world.user_idle > AWAY
+        if self.cat.asking("memory"):   # the quiet hour starts when the question goes
+            self.care.memory_at = time.monotonic() + MEMORY_QUIET
         if not away and not self.cat.free():
             return
         quiet = self.care.quiet(self.front)
@@ -978,19 +1067,22 @@ class PetApp:
             self.cat.cheer(self.news)
             self.news = None
             return
-        if self.later and not quiet and not away and not self.meal and now >= self.next_later:
+        if self.later and not quiet and not away and not self.meal and not self.closing and now >= self.next_later:
             self.next_later = now + 10
             self.eat_later()
             return
         due = self.care.due(time.monotonic(), datetime.date.today().isoformat(),
                             away, self.front,
-                            0 if self.meal else self.junk_total())
+                            0 if self.meal or self.closing else self.junk_total(),
+                            self.world.memory_full and not (self.meal or self.closing))
         if not due:
             return
         what, detail = due
         if what == "junk":
             save_settings(self.settings)        # remember that today's alarm happened
             self.alarm(detail)
+        elif what == "memory":
+            self.check_memory()
         elif what == "nudge":
             self.cat.nudge(detail)
         else:

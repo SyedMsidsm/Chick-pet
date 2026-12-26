@@ -24,6 +24,7 @@ BED_EVERY = (20 * 60, 40 * 60)      # seconds between his naps in the bed
 BED_SLEEP = (3 * 60, 8 * 60)        # and how long one lasts
 FOCUS_MINUTES = 25
 MEMORY_FULL = "Phew. Memory is almost full."
+MEMORY_QUIET = 60 * 60      # seconds he says no more about memory after asking
 NUDGES = ("Time for some water?", "Short break? Rest your eyes.")
 DEFAULTS = {"sounds": True, "autostart": True, "limit_gb": 3, "nudge_minutes": 30, "alarm_day": "", "bed": True}
 
@@ -139,6 +140,7 @@ class Care:
         self.settings = settings
         self.count = 0
         self.focus_until = None
+        self.memory_at = 0.0
         self.restart(now)
 
     def restart(self, now):
@@ -151,7 +153,7 @@ class Care:
         """No sounds, nudges or alarms: they wait."""
         return covered or self.focus_until is not None
 
-    def due(self, now, today, away, covered, junk):
+    def due(self, now, today, away, covered, junk, memory=False):
         """(what, detail) if something should be said right now, else None."""
         every = self.settings["nudge_minutes"] * 60
         if self.focus_until is not None:
@@ -168,6 +170,9 @@ class Care:
         if junk > self.settings["limit_gb"] * GB and self.settings["alarm_day"] != today:
             self.settings["alarm_day"] = today
             return "junk", junk
+        if memory and now >= self.memory_at:
+            self.memory_at = now + MEMORY_QUIET
+            return "memory", None
         if every and now >= self.nudge_at:
             self.nudge_at = now + every
             text = NUDGES[self.count % len(NUDGES)]
@@ -197,10 +202,11 @@ class Cat:
         self.bubble = None                  # (words, ()), gone when the behaviour ends
         self.question = None                # (words, buttons): stays until answered
         self.unasked, self.question_left = None, 0.0
+        self.topic = None                   # what the last question was about
         self.in_bed = False
         self.bed_next = self.rng.uniform(*BED_EVERY)
         self.events = []                    # ("sound", name), ("loop", name) or ("hush",)
-        self.clock, self.petting, self.tired_at = 0.0, 0.0, -1e9
+        self.clock, self.petting = 0.0, 0.0
         self.doing, self.job = "", None
         self.do("greet", self.greet())
 
@@ -260,9 +266,6 @@ class Cat:
                 self.do("fetch", self.fetch())
             elif self.touched and self.doing != "petted":
                 return                      # holds still under your finger
-            elif (world.memory_full and idle and not self.focus and not self.question
-                  and self.clock - self.tired_at > 600):
-                self.do("tired", self.tired())
             elif idle and not self.focus and world.user_idle > AWAY:
                 self.do("nap", self.nap())
         if self.job is None:
@@ -711,13 +714,6 @@ class Cat:
         self.air, self.base, self.ledge = True, "stand", None
         yield from self.hold("held", lambda t: True)
 
-    def tired(self):
-        self.tired_at = self.clock
-        yield from self.stand()
-        self.bubble = (MEMORY_FULL, ())
-        yield from self.play("tired", 5200)
-        self.bubble = None
-
     def _nudging(self, words):
         yield from self.sit()
         self.events.append(("sound", "soft"))
@@ -742,20 +738,31 @@ class Cat:
             self.question, self.unasked = self.unasked, None
             self.question_left = ASK_WAIT
 
-    def _asking(self, words, on_yes, angry):
-        def yes():
+    def _answer(self, action):
+        """What a button does: the question goes, then the action."""
+        def press():
             self.question = None
-            on_yes()
-        self.unasked = (words, (("Yes, eat it", yes), ("Not now", self.not_now)))
+            action()
+            if self.doing == "ask":         # the action gave him nothing else to do
+                self.do("answered", self.play("sit", 1500))
+        return press
+
+    def _asking(self, words, buttons, mood):
+        self.unasked = (words, tuple((label, self._answer(action)) for label, action in buttons)
+                        + (("Not now", self.not_now),))
         yield from self.stand()
-        if angry:
+        if mood == "angry":
             self.events.append(("sound", "angry"))
             yield from self.play("angry")
             self.base = "sit"
+        elif mood == "tired":
+            self._put_question()            # readable while he puffs
+            yield from self.play("tired", 5200)
+            yield from self.sit()
         else:
             yield from self.sit()
         self._put_question()
-        yield from self.hold("grumpy" if angry else "sit", lambda t: self.question)
+        yield from self.hold("grumpy" if mood == "angry" else "sit", lambda t: self.question)
 
     def _eating(self):
         """Two quick mouthfuls, about 2 seconds. The cleaning carries on behind him."""
@@ -778,13 +785,19 @@ class Cat:
     def cheer(self, words):
         self.do("cheer", self._cheering(words))
 
+    def offer(self, words, buttons, mood=None, topic=None):
+        """A question with these (label, action) buttons, and Not now."""
+        self.topic = topic
+        self.do("ask", self._asking(words, buttons, mood))
+
     def ask(self, words, on_yes, angry=False):
-        self.do("ask", self._asking(words, on_yes, angry))
+        self.offer(words, [("Yes, eat it", on_yes)], "angry" if angry else None)
+
+    def asking(self, topic):
+        return self.topic == topic and bool(self.question or self.unasked)
 
     def not_now(self):
-        self.question = None
-        if self.doing == "ask":
-            self.do("answered", self.play("sit", 1500))
+        self._answer(lambda: None)()
 
     def eat_junk(self):
         self.question = self.unasked = None

@@ -5,7 +5,7 @@ import os
 import random
 from collections import Counter
 
-from brain import (AWAY, BED_EVERY, BED_SLEEP, DEFAULTS, GB, MEMORY_FULL, NUDGES, REACH, Care, Cat, Ledge, Rub, Taps, World,
+from brain import (AWAY, BED_EVERY, BED_SLEEP, DEFAULTS, GB, NUDGES, REACH, Care, Cat, Ledge, Rub, Taps, World,
                    drop_food)
 
 FLOOR = [(0, 0, 1920, 1032)]
@@ -242,7 +242,7 @@ def test_treat_is_eaten_from_any_mode():
     assert [drop_food(w, 2, random.Random(1)) is None for _ in range(4)] == [False] * 3 + [True]
 
 
-def test_nudge_and_memory_bubbles():
+def test_nudge_bubble():
     c, w = fresh()
     c.events = []
     c.nudge(NUDGES[0])
@@ -250,14 +250,33 @@ def test_nudge_and_memory_bubbles():
     assert ("sound", "soft") in c.events
     run(c, w, 12)
     assert c.bubble is None
-    w.memory_full = True
-    said = []
-    for _ in range(60 * 300):
-        c.update(DT, w)
-        if c.bubble and (not said or c.clock - said[-1] > 20):
-            assert c.bubble[0] == MEMORY_FULL
-            said.append(c.clock)
-    assert len(said) == 1, said             # now and then, not non-stop
+
+
+def test_memory_is_mentioned_at_most_once_an_hour():
+    care = Care(dict(DEFAULTS), 0)
+    care.settings["nudge_minutes"] = 0
+
+    def due(now, away=False, covered=False):
+        return care.due(now, "d1", away, covered, 0, memory=True)
+    assert due(1, away=True) is None and due(2, covered=True) is None
+    care.focus(3, True)
+    assert due(4) is None, "not in focus time"
+    care.focus_until = None
+    assert due(5) == ("memory", None)
+    assert due(5 + 3599) is None and due(5 + 3600) == ("memory", None)
+
+
+def test_a_question_has_your_buttons_and_not_now():
+    for mode in ("sit", "follow"):
+        c, w = fresh(mode=mode)
+        pressed = []
+        c.offer("Full.", [("Show apps", lambda: pressed.append(1))], "tired", topic="memory")
+        assert c.asking("memory")
+        assert run(c, w, 3, until=lambda: c.question), mode
+        assert [label for label, _ in c.question[1]] == ["Show apps", "Not now"]
+        dict(c.question[1])["Show apps"]()
+        assert pressed == [1] and c.question is None and not c.asking("memory")
+        assert run(c, w, 4, until=lambda: c.doing == mode), c.doing
 
 
 def cells(move):
@@ -318,23 +337,15 @@ def test_mouse_on_another_screen_he_watches_and_jumps():
     assert c.y == 1032 and c.x < 1920
 
 
-def test_full_memory_is_told_in_every_mode():
-    for mode in ("sit", "follow"):
-        c, w = fresh(mode=mode)
-        w.memory_full = True
-        assert run(c, w, 10, until=lambda: c.bubble and c.bubble[0] == MEMORY_FULL), mode
-        run(c, w, 12)
-        assert c.doing == mode and c.bubble is None
-
-
 def test_reminders_missed_while_asleep_are_skipped():
     import types
     import desktop_pet as dp
     said = []
-    cat = types.SimpleNamespace(free=lambda: False, nudge=said.append)     # napping
+    cat = types.SimpleNamespace(free=lambda: False, nudge=said.append,     # napping
+                                asking=lambda topic: False)
     app = types.SimpleNamespace(cat=cat, care=Care(dict(DEFAULTS), 0), front=False, news=None,
-                                later={}, meal=None, junk_total=lambda: 0,
-                                world=types.SimpleNamespace(user_idle=AWAY + 1))
+                                later={}, meal=None, closing=False, junk_total=lambda: 0,
+                                world=types.SimpleNamespace(user_idle=AWAY + 1, memory_full=False))
     app.care.nudge_at = 0                                       # one is due while you are away
     dp.PetApp.care_step(app, 0)
     app.world.user_idle, cat.free = 0, lambda: True             # you come back
