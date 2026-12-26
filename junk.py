@@ -41,6 +41,11 @@ def running(exe):
     return any((p.info["name"] or "").lower() == exe for p in psutil.process_iter(["name"]))
 
 
+def memory_used(exe):
+    return sum(p.info["memory_info"].rss for p in psutil.process_iter(["name", "memory_info"])
+               if (p.info["name"] or "").lower() == exe and p.info["memory_info"])
+
+
 def gradle_busy():
     """True while Android Studio or anything of Gradle's is running."""
     for p in psutil.process_iter(["name"]):
